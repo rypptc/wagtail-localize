@@ -4,6 +4,7 @@ from wagtail_localize.strings import (
     StringValue,
     extract_ids,
     extract_strings,
+    is_same_rich_text,
     restore_strings,
     validate_translation_links,
 )
@@ -431,4 +432,45 @@ class IDsValidationTestCase(TestCase):
             )
         self.assertEqual(
             e.exception.args, ("Unrecognised id found in an <a> tag: a3, a4",)
+        )
+
+
+class TestIsSameRichText(TestCase):
+    def test_block_keys_dont_count(self):
+        self.assertTrue(
+            is_same_rich_text(
+                "<p>Yeasts are eukaryotic</p>",
+                '<p data-block-key="p1szz">Yeasts are eukaryotic</p>',
+            )
+        )
+
+    def test_whitespace_between_blocks_doesnt_count(self):
+        self.assertTrue(
+            is_same_rich_text(
+                "<p>Flour</p>\n<ul>\n<li>Rye</li>\n<li>Wheat</li>\n</ul>\n",
+                "<p>Flour</p><ul><li>Rye</li><li>Wheat</li></ul>",
+            )
+        )
+
+    def test_whitespace_between_words_counts(self):
+        self.assertFalse(
+            is_same_rich_text(
+                "<p><b>Rye</b> <i>flour</i></p>", "<p><b>Rye</b><i>flour</i></p>"
+            )
+        )
+
+    def test_a_change_in_the_text_counts(self):
+        self.assertFalse(
+            is_same_rich_text(
+                "<p>Measuring 3–4 µm in diameter</p>",
+                "<p>Measuring 5–6 µm in diameter</p>",
+            )
+        )
+
+    def test_a_change_in_a_link_counts(self):
+        self.assertFalse(
+            is_same_rich_text(
+                '<p>See <a linktype="page" id="5">this page</a></p>',
+                '<p>See <a linktype="page" id="6">this page</a></p>',
+            )
         )

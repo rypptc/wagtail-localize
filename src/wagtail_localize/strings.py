@@ -501,3 +501,38 @@ def validate_translation_links(translation_of, data):
     if new_ids:
         ids = ", ".join(sorted(new_ids))
         raise ValueError(_("Unrecognised id found in an <a> tag: {}").format(ids))
+
+
+def _is_inline(node):
+    return isinstance(node, NavigableString) or (
+        isinstance(node, Tag) and node.name in INLINE_TAGS
+    )
+
+
+def rich_text_content(html):
+    """
+    Returns the rich text without what the editor adds or removes on its own:
+    the key of each block, and the whitespace between blocks or list items.
+    """
+    soup = BeautifulSoup(html, "html.parser")
+    for element in soup.find_all(attrs={"data-block-key": True}):
+        del element["data-block-key"]
+
+    for container in [soup, *soup.find_all(["ul", "ol"])]:
+        for node in list(container.children):
+            if (
+                isinstance(node, NavigableString)
+                and not node.strip()
+                and not _is_inline(node.previous_sibling)
+                and not _is_inline(node.next_sibling)
+            ):
+                node.extract()
+
+    return str(soup)
+
+
+def is_same_rich_text(html, other_html):
+    """
+    Whether two rich texts have the same content. See ``rich_text_content``.
+    """
+    return rich_text_content(html) == rich_text_content(other_html)
