@@ -2070,6 +2070,88 @@ class StringSegment(BaseSegment):
         return segment
 
 
+class TranslationUnit(BaseSegment):
+    """
+    A translatable field or block of a TranslationSource.
+    """
+
+    LOCATION_UUID_NAMESPACE = uuid.UUID("5b1c2a3e-8d0f-4f6b-9a47-2e6f1d3c7b90")
+
+    location = models.TextField()
+    location_id = models.UUIDField()
+    source_text = models.TextField()
+    rich = models.BooleanField(default=False)
+    active = models.BooleanField(default=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["source", "location_id"],
+                name="unique_translation_unit_location",
+            )
+        ]
+
+    def __str__(self):
+        return f"TranslationUnit: {self.source_id}, {self.location}"
+
+    @classmethod
+    def get_location_id(cls, location):
+        """
+        Returns a UUID for the given location, for indexing long locations.
+        """
+        return uuid.uuid5(cls.LOCATION_UUID_NAMESPACE, location)
+
+
+class UnitTranslation(models.Model):
+    """
+    The translation of a TranslationUnit into a language.
+    """
+
+    TRANSLATION_TYPE_MANUAL = "manual"
+    TRANSLATION_TYPE_MACHINE = "machine"
+    TRANSLATION_TYPE_CHOICES = [
+        (TRANSLATION_TYPE_MANUAL, gettext_lazy("Manual")),
+        (TRANSLATION_TYPE_MACHINE, gettext_lazy("Machine")),
+    ]
+
+    unit = models.ForeignKey(
+        TranslationUnit, on_delete=models.CASCADE, related_name="translations"
+    )
+    locale = models.ForeignKey(
+        "wagtailcore.Locale",
+        on_delete=models.CASCADE,
+        related_name="unit_translations",
+    )
+    data = models.TextField()
+    translated_from = models.TextField(null=True, blank=True)  # noqa: DJ001
+
+    translation_type = models.CharField(max_length=20, choices=TRANSLATION_TYPE_CHOICES)
+    tool_name = models.CharField(max_length=255, blank=True)
+    last_translated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    has_error = models.BooleanField(default=False)
+    field_error = models.TextField(blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["unit", "locale"],
+                name="unique_unit_translation_locale",
+            )
+        ]
+
+    def __str__(self):
+        return f"UnitTranslation: {self.unit_id}, {self.locale_id}, {self.translation_type}"
+
+
 class TemplateSegment(BaseSegment):
     """
     Represents a template segment that was extracted from a TranslationSource.
