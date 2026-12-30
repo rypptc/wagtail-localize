@@ -165,6 +165,33 @@ class StringSegmentValue(BaseValue):
         return f"<StringSegmentValue {self.path} '{self.render_html()}'>"
 
 
+class RichTextSegmentValue(BaseValue):
+    """
+    Represents the whole content of a RichTextField or RichTextBlock,
+    translated as one unit.
+    """
+
+    def __init__(self, path, html, **kwargs):
+        self.html = html
+        super().__init__(path, **kwargs)
+
+    def clone(self):
+        return RichTextSegmentValue(self.path, self.html, order=self.order)
+
+    def is_empty(self):
+        return not self.html
+
+    def __eq__(self, other):
+        return (
+            isinstance(other, RichTextSegmentValue)
+            and self.path == other.path
+            and self.html == other.html
+        )
+
+    def __repr__(self):
+        return f"<RichTextSegmentValue {self.path} '{self.html}'>"
+
+
 class TemplateSegmentValue(BaseValue):
     """
     Represents an HTML template used to recombine the values of RichTextField/Blocks.

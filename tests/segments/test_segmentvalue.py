@@ -1,6 +1,6 @@
 from unittest import TestCase
 
-from wagtail_localize.segments import StringSegmentValue
+from wagtail_localize.segments import RichTextSegmentValue, StringSegmentValue
 
 
 class TestStringSegmentValue(TestCase):
@@ -68,3 +68,15 @@ class TestStringSegmentValue(TestCase):
             str(e.exception),
             "`string` must be either a `StringValue` or a `str`. Got `NoneType`",
         )
+
+
+class TestRichTextSegmentValue(TestCase):
+    def test_wrap_keeps_the_whole_html(self):
+        segment = RichTextSegmentValue("block-id", "<p>First</p><p>Second</p>", order=4)
+
+        wrapped = segment.wrap("body")
+
+        self.assertEqual(wrapped.path, "body.block-id")
+        self.assertEqual(wrapped.html, "<p>First</p><p>Second</p>")
+        self.assertEqual(wrapped.order, 4)
+        self.assertEqual(segment.path, "block-id")
