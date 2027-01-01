@@ -3,5 +3,4 @@ from .types import (  # noqa: F401
     RelatedObjectSegmentValue,
     RichTextSegmentValue,
     StringSegmentValue,
-    TemplateSegmentValue,
 )

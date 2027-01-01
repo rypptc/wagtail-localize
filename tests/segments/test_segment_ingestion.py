@@ -16,10 +16,8 @@ from wagtail_localize.segments import (
     RelatedObjectSegmentValue,
     RichTextSegmentValue,
     StringSegmentValue,
-    TemplateSegmentValue,
 )
 from wagtail_localize.segments.ingest import ingest_segments
-from wagtail_localize.strings import StringValue
 
 
 if WAGTAIL_VERSION >= (8, 0):
@@ -46,33 +44,6 @@ def make_test_page(**kwargs):
 
 
 RICH_TEXT_TEST_INPUT = '<h1>This is a heading</h1><p>This is a paragraph. &lt;foo&gt; <b>Bold text</b></p><ul><li><a href="http://example.com">This is a link</a></li></ul>'
-
-RICH_TEXT_TEST_FRENCH_SEGMENTS = [
-    TemplateSegmentValue(
-        "",
-        "html",
-        '<h1><text position="0"></text></h1><p><text position="1"></text></p><ul><li><text position="2"></text></li></ul>',
-        3,
-        order=9,
-    ),
-    StringSegmentValue("", "Ceci est une rubrique", order=10),
-    StringSegmentValue.from_source_html(
-        "",
-        "Ceci est un paragraphe. &lt;foo&gt; <b>Texte en gras</b>",
-        order=11,
-    ),
-    StringSegmentValue(
-        "",
-        StringValue('<a id="a1">Ceci est un lien</a>'),
-        attrs={"a1": {"href": "http://example.com"}},
-        order=12,
-    ),
-    OverridableSegmentValue(
-        "'http://example.com'",
-        "http://example.fr",
-        order=13,
-    ),
-]
 
 RICH_TEXT_TEST_OUTPUT = '<h1>Ceci est une rubrique</h1><p>Ceci est un paragraphe. &lt;foo&gt; <b>Texte en gras</b></p><ul><li><a href="http://example.fr">Ceci est un lien</a></li></ul>'
 
@@ -485,8 +456,9 @@ class TestSegmentIngestionWithStreamField(TestCase):
             self.src_locale,
             self.locale,
             [
-                segment.wrap(f"test_streamfield.{block_id}")
-                for segment in RICH_TEXT_TEST_FRENCH_SEGMENTS
+                RichTextSegmentValue(
+                    f"test_streamfield.{block_id}", RICH_TEXT_TEST_OUTPUT
+                )
             ],
         )
 

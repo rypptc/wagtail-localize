@@ -2,6 +2,7 @@ import importlib
 import json
 
 from datetime import UTC, datetime
+from unittest.mock import patch
 
 from django.db import connection
 from django.db.migrations.loader import MigrationLoader
@@ -28,9 +29,21 @@ else:
     from wagtail.models import Page
 
 
-migration = importlib.import_module(
+convert_translations = importlib.import_module(
     "wagtail_localize.migrations.0018_convert_translations"
-)
+).convert_translations
+check_everything_was_converted = importlib.import_module(
+    "wagtail_localize.migrations.0019_delete_string_models"
+).check_everything_was_converted
+
+# In the order that they can be created
+OLD_MODELS = [
+    "Template",
+    "String",
+    "TemplateSegment",
+    "StringSegment",
+    "StringTranslation",
+]
 
 CREATED_AT = datetime(2026, 1, 10, tzinfo=UTC)
 UPDATED_AT = datetime(2026, 3, 20, tzinfo=UTC)
@@ -41,6 +54,26 @@ class TestConvertTranslations(TestCase):
         '<p data-block-key="a1b2c">Yeasts are <b>eukaryotic</b></p>'
         '<p data-block-key="d3e4f">See <a href="https://a.org">the study</a></p>'
     )
+
+    @classmethod
+    def setUpClass(cls):
+        # The tables that were deleted after converting the translations
+        cls.apps = (
+            MigrationLoader(connection)
+            .project_state([("wagtail_localize", "0018_convert_translations")])
+            .apps
+        )
+        with connection.schema_editor() as schema_editor:
+            for name in OLD_MODELS:
+                schema_editor.create_model(cls.apps.get_model("wagtail_localize", name))
+        super().setUpClass()
+
+    @classmethod
+    def tearDownClass(cls):
+        super().tearDownClass()
+        with connection.schema_editor() as schema_editor:
+            for name in reversed(OLD_MODELS):
+                schema_editor.delete_model(cls.apps.get_model("wagtail_localize", name))
 
     def setUp(self):
         self.fr_locale = Locale.objects.create(language_code="fr")
@@ -57,10 +90,6 @@ class TestConvertTranslations(TestCase):
         TranslationUnit.objects.all().delete()
 
         # Store the page like it was before the units
-        state = MigrationLoader(connection).project_state(
-            [("wagtail_localize", "0017_unit_models")]
-        )
-        self.apps = state.apps
         self.add_text("test_charfield", "Tracking Wild Yeast", order=1)
 
         template, strings = extract_strings(self.RICH_TEXT)
@@ -151,7 +180,7 @@ class TestConvertTranslations(TestCase):
         )
 
     def convert(self):
-        migration.convert_translations(self.apps, None)
+        convert_translations(self.apps, None)
 
     def get_translation(self, location):
         return UnitTranslation.objects.get(unit__location=location)
@@ -256,3 +285,26 @@ class TestConvertTranslations(TestCase):
             self.get_translation("test_richtextfield").data,
             "<p>Nouvelle traduction</p>",
         )
+
+    def test_the_old_tables_are_only_deleted_if_everything_was_converted(self):
+        self.convert()
+        check_everything_was_converted(self.apps, None)
+
+        # For example, a rich text with missing paragraphs
+        TranslationUnit.objects.filter(rich=True).delete()
+        with self.assertRaisesMessage(
+            RuntimeError, "test_richtextfield of 'Test page' (translation source"
+        ):
+            check_everything_was_converted(self.apps, None)
+
+    def test_rich_text_with_missing_paragraphs_is_not_converted(self):
+        self.apps.get_model("wagtail_localize", "StringSegment").objects.filter(
+            string__data="Yeasts are <b>eukaryotic</b>"
+        ).delete()
+
+        with patch("builtins.print") as mock_print:
+            self.convert()
+
+        self.assertIn("missing paragraphs", mock_print.call_args.args[0])
+        with self.assertRaises(RuntimeError):
+            check_everything_was_converted(self.apps, None)

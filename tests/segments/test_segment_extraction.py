@@ -21,13 +21,11 @@ from wagtail_localize.segments import (
     RelatedObjectSegmentValue,
     RichTextSegmentValue,
     StringSegmentValue,
-    TemplateSegmentValue,
 )
 from wagtail_localize.segments.extract import (
     StreamFieldSegmentExtractor,
     extract_segments,
 )
-from wagtail_localize.strings import StringValue
 
 
 if WAGTAIL_VERSION >= (8, 0):
@@ -54,26 +52,6 @@ def make_test_page(**kwargs):
 
 
 RICH_TEXT_TEST_INPUT = '<h1>This is a heading</h1><p>This is a paragraph. &lt;foo&gt; <b>Bold text</b></p><ul><li><a href="http://example.com">This is a link</a>.</li></ul>'
-
-RICH_TEXT_TEST_OUTPUT = [
-    TemplateSegmentValue(
-        "",
-        "html",
-        '<h1><text position="0"></text></h1><p><text position="1"></text></p><ul><li><text position="2"></text></li></ul>',
-        3,
-    ),
-    StringSegmentValue("", "This is a heading"),
-    StringSegmentValue.from_source_html(
-        "",
-        "This is a paragraph. &lt;foo&gt; <b>Bold text</b>",
-    ),
-    StringSegmentValue(
-        "",
-        StringValue('<a id="a1">This is a link</a>.'),
-        attrs={"a1": {"href": "http://example.com"}},
-    ),
-    OverridableSegmentValue("'http://example.com'", "http://example.com"),
-]
 
 
 class TestSegmentExtraction(TestCase):
@@ -327,8 +305,9 @@ class TestSegmentExtractionWithStreamField(TestCase):
         self.assertEqual(
             segments,
             [
-                segment.wrap(f"test_streamfield.{block_id}")
-                for segment in RICH_TEXT_TEST_OUTPUT
+                RichTextSegmentValue(
+                    f"test_streamfield.{block_id}", RICH_TEXT_TEST_INPUT
+                )
             ],
         )
 
