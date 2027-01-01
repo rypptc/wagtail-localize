@@ -61,12 +61,14 @@ from .segments import (
 from .segments.extract import extract_segments
 from .segments.ingest import ingest_segments
 from .strings import (
+    UNTRANSLATED,
     StringValue,
     extract_strings,
     get_fuzzy_strings,
     get_translated_strings,
     is_same_rich_text,
-    restore_translated_rich_text,
+    is_valid_translation,
+    merge_translated_strings,
     validate_translation_links,
 )
 from .tasks import background
@@ -1042,7 +1044,8 @@ class StringNotUsedInContext(POImportWarning):
 
 class RichTextNotImported(POImportWarning):
     """
-    A paragraph of the rich text isn't translated, has invalid HTML or lost a link.
+    A paragraph of the rich text has invalid HTML or lost a link, or the text has a
+    translation with other paragraphs and the file doesn't have all of them.
     """
 
     def __init__(self, unit):
@@ -1181,8 +1184,8 @@ class Translation(models.Model):
             if translation and not strings and not fuzzy_strings:
                 comment = _(
                     "This text already has a translation in Wagtail, but it can't be "
-                    "shown here by paragraphs. Check it there first: it will be "
-                    "replaced if you translate all the paragraphs."
+                    "shown here by paragraphs. Edit it there: these paragraphs are only "
+                    "saved if all of them are translated at once."
                 )
 
             for text in unit.get_po_texts():
@@ -1341,30 +1344,45 @@ class Translation(models.Model):
 
         for unit, strings in rich_texts.items():
             translation = translations.get(unit.id)
-            saved_strings = {}
+            saved_strings, fuzzy_strings = {}, {}
             if translation is None:
                 translation = UnitTranslation(unit=unit, locale=self.target_locale)
             else:
                 seen_translation_ids.add(translation.id)
-                saved_strings = translation.get_translated_strings()
+                saved_strings, fuzzy_strings = translation.get_po_strings()
+
+            valid_strings = {
+                string: translated
+                for string, translated in strings.items()
+                if is_valid_translation(string, translated)
+            }
+            has_changes = not valid_strings.items() <= saved_strings.items()
+
+            data, translated_from = merge_translated_strings(
+                unit.source_text,
+                {**saved_strings, **valid_strings},
+                translation.translated_from or "",
+                translation.data,
+            )
+            is_complete = translated_from == unit.source_text
+
+            # Don't replace a translation with other paragraphs by an incomplete one
+            is_replaced = translation.id and not saved_strings and not fuzzy_strings
+            if len(valid_strings) < len(strings) or (
+                has_changes and is_replaced and not is_complete
+            ):
+                warnings.append(RichTextNotImported(unit))
+            if is_replaced and not is_complete:
+                continue
 
             # Save the translation only if it has changed
-            has_changes = not strings.items() <= saved_strings.items()
-            if not strings or (
-                translation.translated_from == unit.source_text and not has_changes
+            if has_changes or (
+                valid_strings
+                and is_complete
+                and translation.translated_from != unit.source_text
             ):
-                continue
-
-            data = restore_translated_rich_text(
-                *extract_strings(unit.source_text), {**saved_strings, **strings}
-            )
-            if data is None:
-                if has_changes:
-                    warnings.append(RichTextNotImported(unit))
-                continue
-
-            save_translation(translation, data, unit.source_text)
-            seen_translation_ids.add(translation.id)
+                save_translation(translation, data, translated_from)
+                seen_translation_ids.add(translation.id)
 
         # Delete any translations that weren't mentioned
         if delete:
@@ -1885,7 +1903,7 @@ class UnitTranslation(models.Model):
         Returns:
             str: A comment to display to the user.
         """
-        if self.translated_from is None:
+        if UNTRANSLATED in (self.translated_from or ""):
             return _(
                 "Some paragraphs are not translated. Complete the translation and save it."
             )

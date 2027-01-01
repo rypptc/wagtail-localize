@@ -214,7 +214,7 @@ class TestRichTextInPOFiles(TranslationUnitsTestCase):
     )
     TRANSLATION = (
         '<p>Lisez <a href="https://b.org">cela</a> et <a href="https://a.org">ceci</a>.</p>'
-        "<h3>Contraste avec les moisissures</h3><p>La plupart font 3–4 µm</p>"
+        "<h3>Contraste avec les moisissures</h3><p>La plupart font 3–4 µm </p>"
     )
     LINKS = 'Read <a id="a1">this</a> and <a id="a2">that</a>.'
     TRANSLATED_LINKS = 'Lisez <a id="a2">cela</a> et <a id="a1">ceci</a>.'
@@ -289,7 +289,7 @@ class TestRichTextInPOFiles(TranslationUnitsTestCase):
 
         translation = UnitTranslation.objects.get()
         self.assertEqual(
-            translation.data, self.TRANSLATION.replace("3–4 µm</p>", "3–4 µm<br/></p>")
+            translation.data, self.TRANSLATION.replace("3–4 µm </p>", "3–4 µm<br/></p>")
         )
         self.assertTrue(self.is_up_to_date("test_richtextfield"))
 
@@ -320,27 +320,114 @@ class TestRichTextInPOFiles(TranslationUnitsTestCase):
         self.assertIn("<h3>Différences avec les moisissures</h3>", data)
         self.assertIn("La plupart font 3–4 µm", data)
 
-    def test_rich_text_is_not_imported_if_a_paragraph_is_wrong(self):
-        valid = {
-            self.LINKS: self.TRANSLATED_LINKS,
-            "Contrast with Molds": "Contraste avec les moisissures",
-            "Most are 3–4 µm": "La plupart font 3–4 µm",
-        }
-        for wrong in [
-            {"Contrast with Molds": ""},
-            {self.LINKS: 'Lisez <a id="a1">ceci</a>.'},
-            {"Contrast with Molds": "<script>alert(1)</script>"},
-            {"Contrast with Molds": '<b onclick="alert(1)">Contraste</b>'},
+    def test_wrong_paragraphs_are_not_imported(self):
+        for source, wrong in [
+            (self.LINKS, 'Lisez <a id="a1">ceci</a>.'),
+            ("Contrast with Molds", "<script>alert(1)</script>"),
+            ("Contrast with Molds", '<b onclick="alert(1)">Contraste</b>'),
         ]:
             with self.subTest(wrong=wrong):
+                UnitTranslation.objects.all().delete()
                 po = self.export()
-                self.fill(po, {**valid, **wrong})
+                self.fill(po, {"Most are 3–4 µm": "La plupart font 3–4 µm"})
+                self.fill(po, {source: wrong})
 
                 self.assertEqual(
                     self.translation.import_po(po),
                     [RichTextNotImported(self.get_unit("test_richtextfield"))],
                 )
-                self.assertFalse(UnitTranslation.objects.exists())
+                # The other paragraph is saved
+                self.assertEqual(
+                    [text for text in self.get_texts(self.export()).values() if text],
+                    ["La plupart font 3–4 µm"],
+                )
+                self.assertNotIn("alert", UnitTranslation.objects.get().data)
+
+    def test_translating_a_file_little_by_little(self):
+        # Pontoon uploads the file while it's being translated, and gets it back
+        po = self.export()
+        self.fill(po, {"Contrast with Molds": "Contraste avec les moisissures"})
+        self.assertEqual(self.translation.import_po(po), [])
+
+        po = self.export()
+        texts = {
+            self.LINKS: "",
+            "Contrast with Molds": "Contraste avec les moisissures",
+            "Most are 3–4 µm": "",
+        }
+        self.assertEqual(self.get_texts(po), texts)
+        self.assertEqual(self.get_fuzzy_texts(po), {})
+
+        # The others have the original text, and it has to be reviewed
+        translation = UnitTranslation.objects.get()
+        self.assertIn('Read <a href="https://a.org">this</a>', translation.data)
+        self.assertIn("Some paragraphs are not translated", translation.get_comment())
+        self.assertFalse(self.is_up_to_date("test_richtextfield"))
+
+        # Nothing changes if it's uploaded again
+        self.assertEqual(self.translation.import_po(po), [])
+        updated_at = translation.updated_at
+        translation.refresh_from_db()
+        self.assertEqual(translation.updated_at, updated_at)
+
+        self.fill(
+            po,
+            {
+                self.LINKS: self.TRANSLATED_LINKS,
+                "Most are 3–4 µm": "La plupart font 3–4 µm",
+            },
+        )
+        self.assertEqual(self.translation.import_po(po), [])
+        self.assertTrue(self.is_up_to_date("test_richtextfield"))
+
+    def test_the_source_changes_while_a_file_is_being_translated(self):
+        po = self.export()
+        self.fill(po, {"Contrast with Molds": "Contraste avec les moisissures"})
+        self.translation.import_po(po)
+
+        self.change_source(self.SOURCE.replace("3–4", "5–6"))
+
+        po = self.export()
+        self.assertEqual(
+            self.get_texts(po),
+            {
+                self.LINKS: "",
+                "Contrast with Molds": "Contraste avec les moisissures",
+                "Most are 5–6 µm": "",
+            },
+        )
+        self.assertEqual(self.get_fuzzy_texts(po), {})
+
+    def test_translating_one_of_the_paragraphs_that_changed(self):
+        self.translate()
+        self.change_source(
+            self.SOURCE.replace("3–4", "5–6").replace("with Molds", "with Mushrooms")
+        )
+        po = self.export()
+        self.fill(po, {"Contrast with Mushrooms": "Contraste avec les champignons"})
+        self.assertEqual(self.translation.import_po(po), [])
+
+        # The other one keeps its earlier translation, still to be reviewed
+        data = UnitTranslation.objects.get().data
+        self.assertIn("Contraste avec les champignons", data)
+        self.assertIn("La plupart font 3–4 µm", data)
+        self.assertEqual(
+            self.get_fuzzy_texts(self.export()), {"Most are 5–6 µm": "Most are 3–4 µm"}
+        )
+        self.assertFalse(self.is_up_to_date("test_richtextfield"))
+
+    def test_an_incomplete_file_doesnt_replace_other_paragraphs(self):
+        translation = self.translate("<p>Tout dans un seul paragraphe</p>")
+        po = self.export()
+        self.fill(po, {"Contrast with Molds": "Contraste avec les moisissures"})
+
+        self.assertEqual(
+            self.translation.import_po(po),
+            [RichTextNotImported(self.get_unit("test_richtextfield"))],
+        )
+        translation.refresh_from_db()
+        self.assertEqual(translation.data, "<p>Tout dans un seul paragraphe</p>")
+        self.assertTrue(self.is_up_to_date("test_richtextfield"))
 
     def test_only_the_changed_paragraphs_are_left_to_translate(self):
         translation = self.translate()

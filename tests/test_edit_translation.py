@@ -3080,16 +3080,30 @@ class TestUploadPOFileView(EditTranslationTestData, TestCase):
         self.assertEqual(translation_1.tool_name, "PO File")
         self.assertEqual(translation_1.last_translated_by, self.user)
 
-        # The rich text is missing some paragraphs, so it isn't imported
-        self.assertFalse(UnitTranslation.objects.filter(unit__rich=True).exists())
+        # The rich text is saved with the paragraphs that are translated
+        rich_text = UnitTranslation.objects.get(
+            unit__location="test_richtextfield", locale=self.fr_locale
+        )
+        self.assertIn(">Ceci est un lien</a>", rich_text.data)
+        self.assertIn("This is a heading", rich_text.data)
+        self.assertIn("Some paragraphs are not translated", rich_text.get_comment())
+
+    def test_upload_pofile_page_with_a_lost_link(self):
+        po = polib.pofile(str(self.page_translation.export_po()))
+        for entry in po:
+            if entry.msgctxt == "test_richtextfield":
+                entry.msgstr = "Traduction"
+
+        response = self.client.post(
+            reverse("wagtail_localize:upload_pofile", args=[self.page_translation.id]),
+            {"file": SimpleUploadedFile("translations.po", str(po).encode("utf-8"))},
+        )
+
+        messages = list(get_messages(response.wsgi_request))
         self.assertEqual(
-            [message.level_tag for message in get_messages(response.wsgi_request)],
-            ["success", "warning"],
+            [message.level_tag for message in messages], ["success", "warning"]
         )
-        self.assertIn(
-            "lost a link: Test richtextfield",
-            list(get_messages(response.wsgi_request))[1].message,
-        )
+        self.assertIn("other paragraphs: Test richtextfield", messages[1].message)
 
     def test_upload_pofile_snippet(self):
         po = polib.POFile(wrapwidth=200)

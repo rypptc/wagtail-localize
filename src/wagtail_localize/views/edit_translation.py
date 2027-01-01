@@ -1457,8 +1457,9 @@ def upload_pofile(request, translation_id):
             messages.warning(
                 request,
                 _(
-                    "Some texts were not imported, because a paragraph isn't "
-                    "translated, has invalid HTML or lost a link: {}"
+                    "Some paragraphs were not imported, because they have invalid HTML, "
+                    "they lost a link, or the text was translated in Wagtail with other "
+                    "paragraphs: {}"
                 ).format(", ".join(not_imported)),
             )
 

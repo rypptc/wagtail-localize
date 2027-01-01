@@ -557,10 +557,15 @@ def is_same_rich_text(html, other_html):
     return rich_text_content(html) == rich_text_content(other_html)
 
 
+# The source text of the paragraphs that aren't translated, in the text that a translation
+# was made from. They have the original text in the translation
+UNTRANSLATED = "[[untranslated]]"
+
+
 def _has_same_paragraphs(template, other_template):
-    # Ignore the line breaks that were left at the end of a paragraph
-    return is_same_rich_text(
-        template.replace("<br/>", ""), other_template.replace("<br/>", "")
+    # Ignore the spaces and line breaks that were left at the end of a paragraph
+    return re.sub(r"<br/>|\s", "", rich_text_content(template)) == re.sub(
+        r"<br/>|\s", "", rich_text_content(other_template)
     )
 
 
@@ -605,12 +610,11 @@ def get_translated_strings(html, translated_html):
     return translations
 
 
-def get_fuzzy_strings(html, translated_from, translated_html):
+def _pair_changed_strings(html, translated_from, translated_html):
     """
-    Returns a dict with a translation to review for the paragraphs of a rich text that
-    changed after they were translated, or whose translation has other links. Each one
-    is a tuple with the translation and its earlier source text. It's empty if the
-    translation doesn't have the same paragraphs.
+    Returns a dict with the earlier text and translation of the paragraphs of a rich
+    text that changed after they were translated, or whose translation has other links.
+    It's empty if the translation doesn't have the same paragraphs.
     """
     strings = extract_strings(html)[1]
     template, earlier_strings = extract_strings(translated_from)
@@ -619,7 +623,7 @@ def get_fuzzy_strings(html, translated_from, translated_html):
         return {}
 
     translations = get_translated_strings(translated_from, translated_html)
-    fuzzy_strings = {}
+    pairs = {}
 
     # Pair each paragraph that changed with its earlier text
     matcher = SequenceMatcher(
@@ -632,17 +636,74 @@ def get_fuzzy_strings(html, translated_from, translated_html):
         if tag not in ("equal", "replace"):
             continue
 
-        for (string, attrs), (earlier, _attrs), (translated, translated_attrs) in zip(
+        for (string, _attrs), earlier, translated in zip(
             strings[new_start:new_end],
             earlier_strings[start:end],
             translated_strings[start:end],
             strict=False,
         ):
-            if string not in translations:
-                translated = _use_source_links(translated, translated_attrs, attrs)
-                fuzzy_strings.setdefault(string, (translated, earlier))
+            if string not in translations and earlier[0].data != UNTRANSLATED:
+                pairs.setdefault(string, (earlier, translated))
+
+    return pairs
+
+
+def get_fuzzy_strings(html, translated_from, translated_html):
+    """
+    Returns a dict with a translation to review for the paragraphs of a rich text that
+    changed after they were translated, or whose translation has other links. Each one
+    is a tuple with the translation and its earlier source text.
+    """
+    pairs = _pair_changed_strings(html, translated_from, translated_html)
+    fuzzy_strings = {}
+    for string, attrs in extract_strings(html)[1]:
+        if string in pairs:
+            (earlier, _attrs), translated = pairs[string]
+            fuzzy_strings[string] = (_use_source_links(*translated, attrs), earlier)
 
     return fuzzy_strings
+
+
+def merge_translated_strings(html, translations, translated_from, translated_html):
+    """
+    Puts a rich text together from the translations of some of its paragraphs. The
+    others keep their earlier translation or, without one, the source text.
+
+    Returns the translation and the source text that it was made from, which is the
+    current one only if every paragraph is translated.
+    """
+    template, strings = extract_strings(html)
+    pairs = _pair_changed_strings(html, translated_from, translated_html)
+
+    translated_strings = []
+    source_strings = []
+    for string, attrs in strings:
+        if string in translations:
+            translated = (translations[string], attrs)
+            source = (string, attrs)
+        elif string in pairs:
+            source, translated = pairs[string]
+        else:
+            translated = (string, attrs)
+            source = (StringValue(UNTRANSLATED), {})
+        translated_strings.append(translated)
+        source_strings.append(source)
+
+    data = restore_strings(template, translated_strings)
+    if source_strings == strings:
+        return data, html
+    return data, restore_strings(template, source_strings)
+
+
+def is_valid_translation(string, translated):
+    """
+    Whether the translation of a paragraph has valid HTML and the links of its source.
+    """
+    try:
+        StringValue.from_translated_html(translated.data)
+    except ValueError:
+        return False
+    return extract_ids(translated.data) == extract_ids(string.data)
 
 
 def restore_translated_rich_text(template, strings, translations):
@@ -656,11 +717,7 @@ def restore_translated_rich_text(template, strings, translations):
         if translated is None or translated.data is None:
             return None
 
-        try:
-            StringValue.from_translated_html(translated.data)
-        except ValueError:
-            return None
-        if extract_ids(translated.data) != extract_ids(string.data):
+        if not is_valid_translation(string, translated):
             return None
 
         translated_strings.append((translated, attrs))

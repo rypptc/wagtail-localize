@@ -5,7 +5,12 @@ from collections import Counter, defaultdict
 
 from django.db import migrations
 
-from wagtail_localize.strings import StringValue, extract_ids, restore_strings
+from wagtail_localize.strings import (
+    UNTRANSLATED,
+    StringValue,
+    extract_ids,
+    restore_strings,
+)
 
 
 # The same as TranslationUnit.LOCATION_UUID_NAMESPACE
@@ -183,8 +188,8 @@ def convert_rich_text_translations(
 
     for locale_id in locale_ids:
         strings = []
+        source_strings = []
         used = []
-        is_complete = True
 
         for paragraph, translated in zip(
             paragraphs, translated_paragraphs, strict=True
@@ -198,11 +203,14 @@ def convert_rich_text_translations(
                 and extract_ids(translation.data) <= attrs.keys()
             ):
                 text = translation.data
+                source_text = paragraph.string.data
                 used.append(translation)
             else:
                 # The translated page shows the original text
                 text = paragraph.string.data
-                is_complete = False
+                source_text = UNTRANSLATED
+
+            source_strings.append((StringValue(source_text), get_attrs(paragraph)))
 
             for tag_attrs in attrs.values():
                 override = links[locale_id].get(tag_attrs.get("href"))
@@ -219,8 +227,8 @@ def convert_rich_text_translations(
                 locale_id,
                 used,
                 data=restore_strings(template, strings),
-                # Without it, the translation has to be reviewed
-                translated_from=unit.source_text if is_complete else None,
+                # If some paragraphs aren't translated, it has to be reviewed
+                translated_from=restore_strings(template, source_strings),
             )
 
 

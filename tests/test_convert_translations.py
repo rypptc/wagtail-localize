@@ -232,8 +232,18 @@ class TestConvertTranslations(TestCase):
         translation = self.get_translation("test_richtextfield")
         self.assertIn("Les levures sont", translation.data)
         self.assertIn('See <a href="https://a.org">the study</a>', translation.data)
-        self.assertIsNone(translation.translated_from)
+        self.assertNotEqual(translation.translated_from, translation.unit.source_text)
         self.assertIn("Some paragraphs are not translated", translation.get_comment())
+
+        # A PO file only has the paragraphs that are translated
+        self.assertEqual(
+            [
+                entry.msgstr
+                for entry in self.translation.export_po()
+                if entry.msgctxt == "test_richtextfield"
+            ],
+            ["Les levures sont <b>eucaryotes</b>", ""],
+        )
 
     def test_links_changed_in_a_language(self):
         self.translate_rich_text()
