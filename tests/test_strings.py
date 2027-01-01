@@ -458,6 +458,13 @@ class TestIsSameRichText(TestCase):
             )
         )
 
+    def test_repeated_whitespace_doesnt_count(self):
+        self.assertTrue(
+            is_same_rich_text(
+                "<p>Rye\n\n\n  flour</p>\n\n[!NOTE]", "<p>Rye flour</p>\n[!NOTE]"
+            )
+        )
+
     def test_whitespace_between_words_counts(self):
         self.assertFalse(
             is_same_rich_text(

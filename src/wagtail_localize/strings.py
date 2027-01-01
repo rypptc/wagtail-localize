@@ -1,4 +1,5 @@
 import json
+import re
 
 from collections import Counter
 from difflib import SequenceMatcher
@@ -529,7 +530,8 @@ def _is_inline(node):
 def rich_text_content(html):
     """
     Returns the rich text without what the editor adds or removes on its own:
-    the key of each block, and the whitespace between blocks or list items.
+    the key of each block, and the whitespace between blocks or list items. Repeated
+    whitespace is reduced to one space, as it looks the same.
     """
     soup = BeautifulSoup(html, "html.parser")
     for element in soup.find_all(attrs={"data-block-key": True}):
@@ -545,7 +547,7 @@ def rich_text_content(html):
             ):
                 node.extract()
 
-    return str(soup)
+    return re.sub(r"[ \t\r\n]+", " ", str(soup))
 
 
 def is_same_rich_text(html, other_html):
