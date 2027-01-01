@@ -115,6 +115,7 @@ export function reducer(state: EditorState, action: EditorAction) {
                 comment: gettext('Saving...'),
                 translatedBy: null,
                 needsReview: false,
+                richText: null,
             });
             break;
         }
@@ -128,6 +129,7 @@ export function reducer(state: EditorState, action: EditorAction) {
                     : action.translation.comment,
                 translatedBy: action.translation.last_translated_by,
                 needsReview: action.translation.needs_review,
+                richText: action.translation.rich_text,
             });
             break;
         }

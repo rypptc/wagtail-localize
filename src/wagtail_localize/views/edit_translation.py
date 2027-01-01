@@ -13,6 +13,7 @@ from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import models, transaction
+from django.forms import Media
 from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -43,10 +44,11 @@ from wagtail.admin.views.pages.utils import get_valid_next_url_from_request
 from wagtail.coreutils import cautious_slugify
 from wagtail.documents.blocks import DocumentChooserBlock
 from wagtail.documents.models import AbstractDocument
-from wagtail.fields import StreamField
+from wagtail.fields import RichTextField, StreamField
 from wagtail.images.blocks import ImageChooserBlock
 from wagtail.images.models import AbstractImage
 from wagtail.models import DraftStateMixin, TranslatableMixin
+from wagtail.rich_text import expand_db_html
 from wagtail.snippets.blocks import SnippetChooserBlock
 from wagtail.snippets.models import get_snippet_models
 from wagtail.snippets.permissions import get_permission_name, user_can_edit_snippet_type
@@ -62,7 +64,7 @@ from wagtail_localize.models import (
     TranslationUnit,
     UnitTranslation,
 )
-from wagtail_localize.strings import StringValue
+from wagtail_localize.strings import StringValue, get_lost_formats
 
 
 if WAGTAIL_VERSION >= (8, 0):
@@ -91,9 +93,21 @@ class UnitTranslationSerializer(serializers.ModelSerializer):
     comment = serializers.ReadOnlyField(source="get_comment")
     last_translated_by = UserSerializer()
     needs_review = serializers.SerializerMethodField()
+    rich_text = serializers.SerializerMethodField()
 
     def get_needs_review(self, translation):
         return translation.translated_from != translation.unit.source_text
+
+    def get_rich_text(self, translation):
+        if not translation.unit.rich:
+            return None
+
+        widget = get_rich_text_widget(self.context["source_instance"], translation.unit)
+        return {
+            "html": expand_db_html(translation.data),
+            "value": widget.format_value(translation.data),
+            "lost_formats": get_formats_lost_in_editor(widget, translation.data),
+        }
 
     class Meta:
         model = UnitTranslation
@@ -104,6 +118,7 @@ class UnitTranslationSerializer(serializers.ModelSerializer):
             "comment",
             "last_translated_by",
             "needs_review",
+            "rich_text",
         ]
 
 
@@ -472,6 +487,41 @@ def get_segment_location_info(
         }
 
 
+def get_rich_text_widget(source_instance, unit):
+    """
+    Returns the rich text editor of the field or block that a unit comes from, so
+    that its translation is edited with the same features.
+    """
+    field_name, *path = unit.context.get_field_path(source_instance).split(".")
+    field = source_instance._meta.get_field(field_name)
+
+    if isinstance(field, models.ManyToOneRel):
+        # A field of an inline child object
+        field_name, *path = path
+        field = field.related_model._meta.get_field(field_name)
+
+    if isinstance(field, RichTextField):
+        return field.formfield().widget
+
+    block = field.stream_block
+    for name in path:
+        if isinstance(block, blocks.ListBlock):
+            block = block.child_block
+        else:
+            block = block.child_blocks[name]
+
+    return block.field.widget
+
+
+def get_formats_lost_in_editor(widget, html):
+    """
+    Returns the names of the formats that the rich text would lose if it was opened
+    in this editor and saved, because the field doesn't allow them.
+    """
+    converted_html = widget.converter.to_database_format(widget.format_value(html))
+    return get_lost_formats(html, converted_html)
+
+
 def edit_translation(request, translation: Translation, instance):
     if isinstance(instance, Page):
         # Page
@@ -618,7 +668,7 @@ def edit_translation(request, translation: Translation, instance):
     unit_translations = UnitTranslation.objects.filter(
         unit__in=units,
         locale=translation.target_locale,
-    ).select_related("unit")
+    ).select_related("unit__context")
 
     overridable_segments = translation.source.overridablesegment_set.all().order_by(
         "order"
@@ -669,6 +719,7 @@ def edit_translation(request, translation: Translation, instance):
         }
 
     segments = []
+    rich_text_media = Media()
 
     for unit in units:
         try:
@@ -681,12 +732,23 @@ def edit_translation(request, translation: Translation, instance):
         except FieldHasNoEditPanelError:
             continue
 
+        rich_text = None
+        if unit.rich:
+            widget = get_rich_text_widget(source_instance, unit)
+            rich_text_media += widget.media
+            rich_text = {
+                "sourceHtml": expand_db_html(unit.source_text),
+                "lostFormats": get_formats_lost_in_editor(widget, unit.source_text),
+                "editorOptions": json.dumps(widget.options, cls=DjangoJSONEncoder),
+            }
+
         segments.append(
             {
                 "type": "string",
                 "id": unit.id,
                 "contentPath": unit.context.path,
                 "source": unit.source_text,
+                "richText": rich_text,
                 "location": location_info,
                 "editUrl": reverse(
                     "wagtail_localize:edit_string_translation",
@@ -1032,6 +1094,7 @@ def edit_translation(request, translation: Translation, instance):
                 "initialStringTranslations": UnitTranslationSerializer(
                     unit_translations,
                     many=True,
+                    context={"source_instance": source_instance},
                 ).data,
                 "initialOverrides": SegmentOverrideSerializer(
                     segment_overrides,
@@ -1095,6 +1158,7 @@ def edit_translation(request, translation: Translation, instance):
         ]
 
     context["media"] = MediaContainer(side_panels).media
+    context["rich_text_media"] = rich_text_media
     context["side_panels"] = side_panels
 
     template = "wagtail_localize/admin/edit_translation.html"
@@ -1195,12 +1259,21 @@ def edit_string_translation(request, translation_id, string_segment_id):
     if not user_can_edit_instance(request.user, instance):
         raise PermissionDenied
 
+    source_instance = translation.source.get_source_instance()
+
     if request.method == "PUT":
+        value = request.POST["value"]
+        if unit.rich:
+            # The editor sends its own format. Convert it to HTML, without
+            # anything that the field doesn't allow
+            widget = get_rich_text_widget(source_instance, unit)
+            value = widget.value_from_datadict({"value": value}, {}, "value")
+
         unit_translation, created = UnitTranslation.objects.update_or_create(
             unit=unit,
             locale_id=translation.target_locale_id,
             defaults={
-                "data": request.POST["value"],
+                "data": value,
                 "translated_from": unit.source_text,
                 "translation_type": UnitTranslation.TRANSLATION_TYPE_MANUAL,
                 "tool_name": "",
@@ -1211,7 +1284,9 @@ def edit_string_translation(request, translation_id, string_segment_id):
         )
 
         return Response(
-            UnitTranslationSerializer(unit_translation).data,
+            UnitTranslationSerializer(
+                unit_translation, context={"source_instance": source_instance}
+            ).data,
             status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
         )
 
@@ -1224,7 +1299,9 @@ def edit_string_translation(request, translation_id, string_segment_id):
             unit_translation.delete()
 
             return Response(
-                UnitTranslationSerializer(unit_translation).data,
+                UnitTranslationSerializer(
+                    unit_translation, context={"source_instance": source_instance}
+                ).data,
                 status=status.HTTP_200_OK,
             )
 

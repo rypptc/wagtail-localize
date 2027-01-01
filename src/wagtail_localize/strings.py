@@ -3,6 +3,7 @@ from collections import Counter
 from bs4 import BeautifulSoup, NavigableString, Tag
 from django.utils.html import escape
 from django.utils.translation import gettext as _
+from django.utils.translation import gettext_lazy
 
 
 # List of tags that are allowed in segments
@@ -536,3 +537,50 @@ def is_same_rich_text(html, other_html):
     Whether two rich texts have the same content. See ``rich_text_content``.
     """
     return rich_text_content(html) == rich_text_content(other_html)
+
+
+# Names of the rich text formats, for the people who translate
+RICH_TEXT_FORMATS = {
+    "a": gettext_lazy("links"),
+    "b": gettext_lazy("bold"),
+    "blockquote": gettext_lazy("quotes"),
+    "br": gettext_lazy("line breaks"),
+    "code": gettext_lazy("code"),
+    "embed": gettext_lazy("images or embedded media"),
+    "em": gettext_lazy("italic"),
+    "h1": gettext_lazy("headings"),
+    "h2": gettext_lazy("headings"),
+    "h3": gettext_lazy("headings"),
+    "h4": gettext_lazy("headings"),
+    "h5": gettext_lazy("headings"),
+    "h6": gettext_lazy("headings"),
+    "hr": gettext_lazy("horizontal lines"),
+    "i": gettext_lazy("italic"),
+    "li": gettext_lazy("lists"),
+    "ol": gettext_lazy("lists"),
+    "s": gettext_lazy("strikethrough"),
+    "strong": gettext_lazy("bold"),
+    "sub": gettext_lazy("subscript"),
+    "sup": gettext_lazy("superscript"),
+    "ul": gettext_lazy("lists"),
+}
+
+
+def _count_formats(html):
+    """
+    Counts how many times a rich text uses each format.
+    """
+    soup = BeautifulSoup(html, "html.parser")
+    return Counter(
+        str(RICH_TEXT_FORMATS.get(tag.name, _("other formats")))
+        for tag in soup.find_all(True)
+        if tag.name != "p"
+    )
+
+
+def get_lost_formats(html, converted_html):
+    """
+    Returns the names of the formats that a rich text lost when it was converted,
+    for example ["superscript"]. Empty if it didn't lose anything.
+    """
+    return sorted(_count_formats(html) - _count_formats(converted_html))

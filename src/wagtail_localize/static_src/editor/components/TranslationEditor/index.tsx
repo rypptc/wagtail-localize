@@ -76,9 +76,17 @@ export interface SegmentCommon {
     };
 }
 
+// Only for the texts that have formatting
+export interface RichTextSource {
+    sourceHtml: string;
+    lostFormats: string[]; // The formats that the field doesn't allow
+    editorOptions: string;
+}
+
 export interface StringSegment extends SegmentCommon {
     type: 'string';
     source: string;
+    richText: RichTextSource | null;
     editUrl: string;
 }
 
@@ -114,6 +122,13 @@ export type Segment =
     | SynchronisedValueSegment
     | RelatedObjectSegment;
 
+// Only for the translations that have formatting
+export interface RichTextTranslation {
+    html: string;
+    value: string; // In the format of the rich text editor
+    lost_formats: string[]; // The formats that the field doesn't allow
+}
+
 export interface StringTranslationAPI {
     string_id: number;
     segment_id: number;
@@ -122,6 +137,7 @@ export interface StringTranslationAPI {
     comment: string;
     last_translated_by: User | null;
     needs_review: boolean;
+    rich_text: RichTextTranslation | null;
 }
 
 export interface StringTranslation {
@@ -131,6 +147,7 @@ export interface StringTranslation {
     comment: string;
     translatedBy: User | null;
     needsReview: boolean;
+    richText: RichTextTranslation | null;
 }
 
 export interface SegmentOverrideAPI {
@@ -204,6 +221,7 @@ const TranslationEditor: FunctionComponent<EditorProps> = (props) => {
                 : translation.comment,
             translatedBy: translation.last_translated_by,
             needsReview: translation.needs_review,
+            richText: translation.rich_text,
         });
     });
 

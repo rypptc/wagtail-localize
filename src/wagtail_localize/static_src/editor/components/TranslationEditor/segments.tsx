@@ -325,6 +325,69 @@ const SegmentSource = styled.p`
     }
 `;
 
+// The source and the translation of a rich text: one above the other on a
+// narrow screen, and side by side on a wide one
+const RichTextColumns = styled.div`
+    display: grid;
+    margin-top: 15px;
+    border-top: 1px solid var(--w-color-border-furniture, #e6e6e6);
+    border-bottom: 1px solid var(--w-color-border-furniture, #e6e6e6);
+    background-color: var(--w-color-surface-page, #fff);
+
+    @media (min-width: 60em) {
+        grid-template-columns: 1fr 1fr;
+    }
+`;
+
+const RichTextColumn = styled.div`
+    min-width: 0;
+
+    > h4 {
+        margin: 0;
+        padding: 10px 20px;
+        border-bottom: 1px solid var(--w-color-border-furniture, #e6e6e6);
+    }
+
+    > div {
+        max-height: 60vh;
+        overflow: auto;
+        padding: 15px 20px;
+        line-height: 1.6;
+        overflow-wrap: anywhere;
+    }
+
+    // The menus of the editor don't fit in a box that scrolls
+    > .editing {
+        max-height: none;
+        overflow: visible;
+    }
+
+    @media (min-width: 60em) {
+        // Keep the source in view next to a long translation
+        &:first-child {
+            position: sticky;
+            top: 90px;
+            align-self: start;
+        }
+
+        &:last-child {
+            border-left: 1px solid var(--w-color-border-furniture, #e6e6e6);
+        }
+    }
+`;
+
+const SegmentWarning = styled.p`
+    padding: 15px 20px 0;
+    margin: 0;
+
+    .icon {
+        width: 1.3em;
+        height: 1.3em;
+        vertical-align: text-bottom;
+        margin-right: 10px;
+    }
+`;
+
 const SegmentValue = styled.div`
     padding: 0.9em 1.2em;
 
@@ -396,9 +459,40 @@ const SegmentList = styled.ul`
     padding-left: 0;
 `;
 
+interface RichTextEditorProps {
+    id: string;
+    initialValue: string;
+    options: string;
+    inputRef: React.RefObject<HTMLInputElement>;
+}
+
+// Wagtail's rich text editor. Wagtail starts it on an input with these
+// attributes, which it finds by its id, and keeps the input's value up to date
+const RichTextEditor: FunctionComponent<RichTextEditorProps> = ({
+    id,
+    initialValue,
+    options,
+    inputRef,
+}) => (
+    <div className="w-field__input">
+        <input
+            type="hidden"
+            id={id}
+            ref={inputRef}
+            defaultValue={initialValue}
+            data-draftail-input
+            data-controller="w-init"
+            data-w-init-event-value="w-draftail:init"
+            data-w-init-detail-value={options}
+        />
+    </div>
+);
+
 interface EditorStringSegmentProps {
     segment: StringSegment;
     translation?: StringTranslation;
+    sourceLocale: Locale;
+    targetLocale: Locale;
     isLocked: boolean;
     isEditing: boolean;
     setIsEditing(editing: boolean): void;
@@ -409,6 +503,8 @@ interface EditorStringSegmentProps {
 const EditorStringSegment: FunctionComponent<EditorStringSegmentProps> = ({
     segment,
     translation,
+    sourceLocale,
+    targetLocale,
     isLocked,
     isEditing,
     setIsEditing,
@@ -419,14 +515,54 @@ const EditorStringSegment: FunctionComponent<EditorStringSegmentProps> = ({
         (translation && translation.value) || ''
     );
 
+    const richTextInput = React.useRef<HTMLInputElement>(null);
+
+    const savedValue = segment.richText ? (
+        <div
+            dangerouslySetInnerHTML={{
+                __html:
+                    (translation &&
+                        translation.richText &&
+                        translation.richText.html) ||
+                    '',
+            }}
+        />
+    ) : (
+        <p>{translation && translation.value}</p>
+    );
+
+    // The formats that the field doesn't allow, so the editor would remove them
+    let formatWarning = '';
+    if (
+        translation &&
+        translation.richText &&
+        translation.richText.lost_formats.length
+    ) {
+        formatWarning = gettext(
+            "This field doesn't allow %s. If you edit this translation, it will be lost."
+        ).replace('%s', translation.richText.lost_formats.join(', '));
+    } else if (segment.richText && segment.richText.lostFormats.length) {
+        formatWarning = gettext(
+            "This field doesn't allow %s. Your translation can't include it."
+        ).replace('%s', segment.richText.lostFormats.join(', '));
+    }
+
     let comment = <></>;
     let buttons: React.ReactElement[] = [];
     let value: React.ReactFragment = <></>;
 
     if (isEditing && !isLocked) {
         const onClickSave = () => {
+            let newValue = editingValue;
+            if (richTextInput.current) {
+                newValue = richTextInput.current.value;
+                // The value of an empty rich text editor
+                if (newValue === 'null') {
+                    newValue = '';
+                }
+            }
             setIsEditing(false);
-            saveTranslation(segment, editingValue, csrfToken, dispatch);
+            saveTranslation(segment, newValue, csrfToken, dispatch);
         };
 
         const onClickCancel = () => {
@@ -446,21 +582,40 @@ const EditorStringSegment: FunctionComponent<EditorStringSegmentProps> = ({
             </li>,
         ];
 
-        value = (
-            <SingleLineTextArea
-                onChange={setEditingValue}
-                onHitEnter={onClickSave}
-                value={editingValue}
-                focusOnMount={true}
-            />
-        );
+        if (segment.richText) {
+            let initialValue = 'null'; // An empty rich text editor
+            if (translation && translation.richText) {
+                initialValue = translation.richText.value;
+            } else if (translation) {
+                // The last save failed, keep what the translator wrote
+                initialValue = translation.value;
+            }
+
+            value = (
+                <RichTextEditor
+                    id={`rich-text-${segment.id}`}
+                    initialValue={initialValue}
+                    options={segment.richText.editorOptions}
+                    inputRef={richTextInput}
+                />
+            );
+        } else {
+            value = (
+                <SingleLineTextArea
+                    onChange={setEditingValue}
+                    onHitEnter={onClickSave}
+                    value={editingValue}
+                    focusOnMount={true}
+                />
+            );
+        }
     } else if (translation && translation.isSaving) {
         comment = (
             <>
                 {gettext('Saving...')} <Icon name="spinner" />
             </>
         );
-        value = <p>{translation && translation.value}</p>;
+        value = savedValue;
     } else {
         const onClickEdit = () => {
             setIsEditing(true);
@@ -513,7 +668,7 @@ const EditorStringSegment: FunctionComponent<EditorStringSegmentProps> = ({
             );
         }
 
-        value = <p>{translation && translation.value}</p>;
+        value = savedValue;
     }
 
     let className = 'complete';
@@ -535,10 +690,37 @@ const EditorStringSegment: FunctionComponent<EditorStringSegmentProps> = ({
                     {segment.location.subField}
                 </SegmentFieldLabel>
             )}
-            <SegmentSource className={valueClassName}>
-                {segment.source}
-            </SegmentSource>
-            <SegmentValue>{value}</SegmentValue>
+            {formatWarning && (
+                <SegmentWarning>
+                    <Icon name="warning" />
+                    {formatWarning}
+                </SegmentWarning>
+            )}
+            {segment.richText ? (
+                <RichTextColumns>
+                    <RichTextColumn lang={sourceLocale.code}>
+                        <h4>{sourceLocale.displayName}</h4>
+                        <div
+                            dangerouslySetInnerHTML={{
+                                __html: segment.richText.sourceHtml,
+                            }}
+                        />
+                    </RichTextColumn>
+                    <RichTextColumn lang={targetLocale.code}>
+                        <h4>{targetLocale.displayName}</h4>
+                        <div className={isEditing ? 'editing' : ''}>
+                            {value}
+                        </div>
+                    </RichTextColumn>
+                </RichTextColumns>
+            ) : (
+                <>
+                    <SegmentSource className={valueClassName}>
+                        {segment.source}
+                    </SegmentSource>
+                    <SegmentValue>{value}</SegmentValue>
+                </>
+            )}
             <SegmentToolbar>
                 <li key="comment">{comment}</li>
                 {buttons}
@@ -918,6 +1100,7 @@ const EditorSegmentList: FunctionComponent<EditorSegmentListProps> = ({
     adminBaseUrl,
     object: { isLocked },
     sourceLocale,
+    locale,
     segments,
     stringTranslations,
     segmentOverrides,
@@ -960,6 +1143,8 @@ const EditorSegmentList: FunctionComponent<EditorSegmentListProps> = ({
                                 key={segment.id}
                                 segment={segment}
                                 translation={stringTranslations.get(segment.id)}
+                                sourceLocale={sourceLocale}
+                                targetLocale={locale}
                                 isLocked={isLocked}
                                 isEditing={editingSegments.has(segment.id)}
                                 setIsEditing={(editing: boolean) =>

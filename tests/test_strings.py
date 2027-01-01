@@ -4,6 +4,7 @@ from wagtail_localize.strings import (
     StringValue,
     extract_ids,
     extract_strings,
+    get_lost_formats,
     is_same_rich_text,
     restore_strings,
     validate_translation_links,
@@ -473,4 +474,39 @@ class TestIsSameRichText(TestCase):
                 '<p>See <a linktype="page" id="5">this page</a></p>',
                 '<p>See <a linktype="page" id="6">this page</a></p>',
             )
+        )
+
+
+class TestGetLostFormats(TestCase):
+    def test_a_lost_superscript(self):
+        self.assertEqual(
+            get_lost_formats(
+                "<p>10<sup>6</sup> <b>yeasts</b></p>", "<p>106 <b>yeasts</b></p>"
+            ),
+            ["superscript"],
+        )
+
+    def test_each_format_is_named_once(self):
+        self.assertEqual(
+            get_lost_formats(
+                "<h2>Yeasts</h2><h3>Molds</h3><ul><li>Rye</li></ul>",
+                "<p>Yeasts</p><p>Molds</p><p>Rye</p>",
+            ),
+            ["headings", "lists"],
+        )
+
+    def test_a_format_without_a_name(self):
+        self.assertEqual(
+            get_lost_formats("<p><mark>Yeasts</mark></p>", "<p>Yeasts</p>"),
+            ["other formats"],
+        )
+
+    def test_nothing_is_lost(self):
+        # The editor writes some tags in a different way
+        self.assertEqual(
+            get_lost_formats(
+                "<p><strong>Wild</strong> <em>yeasts</em></p>",
+                '<p data-block-key="p1szz"><b>Wild</b> <i>yeasts</i></p>',
+            ),
+            [],
         )

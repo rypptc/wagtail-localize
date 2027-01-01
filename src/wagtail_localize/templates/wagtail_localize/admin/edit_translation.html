@@ -57,6 +57,7 @@
             }
         }
     </script>
+    {{ rich_text_media.js }}
     <script src="{% url 'wagtail_localize:javascript_catalog' %}"></script>
     <script src="{% versioned_static 'wagtailadmin/js/page-chooser-modal.js' %}"></script>
     <script src="{% versioned_static 'wagtailadmin/js/page-chooser.js' %}"></script>
@@ -67,6 +68,11 @@
     <script src="{% versioned_static 'wagtailadmin/js/chooser-modal.js' %}"></script>
     <script src="{% versioned_static 'wagtailsnippets/js/snippet-chooser.js' %}"></script>
     <script src="{% versioned_static 'wagtail_localize/js/wagtail-localize.js' %}"></script>
+{% endblock %}
+
+{% block extra_css %}
+    {{ block.super }}
+    {{ rich_text_media.css }}
 {% endblock %}
 
 {% block extra_css_ %}

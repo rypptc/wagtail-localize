@@ -28,6 +28,7 @@ from rest_framework.settings import api_settings
 from rest_framework.test import APITestCase
 from wagtail import VERSION as WAGTAIL_VERSION
 from wagtail.admin.panels import FieldPanel, TitleFieldPanel
+from wagtail.admin.rich_text.converters.contentstate import ContentstateConverter
 from wagtail.blocks import StreamValue
 from wagtail.documents.models import Document
 from wagtail.images.models import Image
@@ -56,7 +57,7 @@ from wagtail_localize.models import (
     TranslationUnit,
     UnitTranslation,
 )
-from wagtail_localize.strings import StringValue
+from wagtail_localize.strings import StringValue, is_same_rich_text
 from wagtail_localize.views.edit_translation import (
     edit_override,
     edit_string_translation,
@@ -2345,6 +2346,62 @@ class TestRestartTranslationButton(EditTranslationTestData, TestCase):
 
 @freeze_time("2020-08-21")
 class TestEditStringTranslationAPIView(EditTranslationTestData, APITestCase):
+    def put_rich_text(self, value):
+        unit = self.page_source.translationunit_set.get(location="test_richtextfield")
+        return self.client.put(
+            reverse(
+                "wagtail_localize:edit_string_translation",
+                args=[self.page_translation.id, unit.id],
+            ),
+            {"value": value},
+        )
+
+    def test_create_rich_text_translation(self):
+        # The value is in the format of the rich text editor
+        value = ContentstateConverter(["bold"]).from_database_format(
+            "<p>Les <b>levures</b></p>"
+        )
+
+        response = self.put_rich_text(value)
+
+        self.assertEqual(response.status_code, 201)
+        translation = UnitTranslation.objects.get()
+        self.assertTrue(
+            is_same_rich_text(translation.data, "<p>Les <b>levures</b></p>")
+        )
+        self.assertFalse(translation.has_error)
+
+        rich_text = response.json()["rich_text"]
+        self.assertIn("Les <b>levures</b>", rich_text["html"])
+        self.assertEqual(rich_text["lost_formats"], [])
+
+    def test_edit_a_rich_text_translation_with_a_format_the_field_doesnt_allow(self):
+        unit = self.page_source.translationunit_set.get(location="test_richtextfield")
+        UnitTranslation.objects.create(
+            unit=unit,
+            locale=self.fr_locale,
+            data="<p>10<sup>6</sup> levures</p>",
+            translated_from=unit.source_text,
+        )
+
+        # The editor shows it whole, and says what the field doesn't allow
+        response = self.client.get(
+            reverse("wagtailadmin_pages:edit", args=[self.fr_page.id])
+        )
+        props = json.loads(response.context["props"])
+        rich_text = props["initialStringTranslations"][0]["rich_text"]
+        self.assertEqual(rich_text["html"], "<p>10<sup>6</sup> levures</p>")
+        self.assertEqual(rich_text["lost_formats"], ["superscript"])
+
+        # It can still be edited
+        response = self.put_rich_text(
+            ContentstateConverter([]).from_database_format(
+                "<p>Un million de levures</p>"
+            )
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["rich_text"]["lost_formats"], [])
+
     def test_create_string_translation(self):
         string = "A char field"
         string_segment = TranslationUnit.objects.filter(active=True).get(
@@ -2368,6 +2425,7 @@ class TestEditStringTranslationAPIView(EditTranslationTestData, APITestCase):
             {
                 "segment_id": string_segment.id,
                 "needs_review": False,
+                "rich_text": None,
                 "data": "Un champ de caractères",
                 "error": None,
                 "comment": "Translated manually on 21 August 2020",
@@ -2417,6 +2475,7 @@ class TestEditStringTranslationAPIView(EditTranslationTestData, APITestCase):
             {
                 "segment_id": string_segment.id,
                 "needs_review": False,
+                "rich_text": None,
                 "data": "Un champ de caractères",
                 "error": None,
                 "comment": "Translated manually on 21 August 2020",
@@ -2466,6 +2525,7 @@ class TestEditStringTranslationAPIView(EditTranslationTestData, APITestCase):
             {
                 "segment_id": string_segment.id,
                 "needs_review": False,
+                "rich_text": None,
                 "data": "Un champ de caractères <script>Some nasty JS</script>",
                 "error": "<script> tag is not allowed. Strings can only contain standard HTML inline tags (such as <b>, <a>)",
                 "comment": "Translated manually on 21 August 2020",
@@ -2516,6 +2576,7 @@ class TestEditStringTranslationAPIView(EditTranslationTestData, APITestCase):
             {
                 "segment_id": string_segment.id,
                 "needs_review": False,
+                "rich_text": None,
                 "data": 'Tiens, <a id="a42">un nouveau lien</a>',
                 "error": "Unrecognised id found in an <a> tag: a42",
                 "comment": "Translated manually on 21 August 2020",
@@ -2564,6 +2625,7 @@ class TestEditStringTranslationAPIView(EditTranslationTestData, APITestCase):
             {
                 "segment_id": string_segment.id,
                 "needs_review": False,
+                "rich_text": None,
                 "data": "Not translated!",
                 "error": None,
                 "comment": "Machine translated on 21 August 2020",
