@@ -59,6 +59,10 @@ const EditorToolbox: FunctionComponent<EditorToolboxProps> = ({
 
     const hasUntranslatedSegments =
         Array.from(stringTranslations.keys()).length < segments.length;
+    const hasTranslationsToReview = Array.from(
+        stringTranslations.values()
+    ).some((translation) => translation.needsReview);
+    const [replaceOutdated, setReplaceOutdated] = React.useState(false);
 
     const uploadPofileForm = React.useRef<HTMLFormElement>(null);
     const uploadPofileFileInput = React.useRef<HTMLInputElement>(null);
@@ -150,10 +154,30 @@ const EditorToolbox: FunctionComponent<EditorToolboxProps> = ({
                             name="next"
                             value={window.location.href}
                         />
+                        {hasTranslationsToReview && (
+                            <p>
+                                <label>
+                                    <input
+                                        type="checkbox"
+                                        name="replace_outdated"
+                                        checked={replaceOutdated}
+                                        onChange={(e) =>
+                                            setReplaceOutdated(e.target.checked)
+                                        }
+                                    />{' '}
+                                    {gettext(
+                                        'Also replace the translations that need a review'
+                                    )}
+                                </label>
+                            </p>
+                        )}
                         <button
                             type="submit"
                             className="button button-primary button--icon"
-                            disabled={!hasUntranslatedSegments}
+                            disabled={
+                                !hasUntranslatedSegments &&
+                                !(hasTranslationsToReview && replaceOutdated)
+                            }
                         >
                             <StyledCloudIcon />{' '}
                             {gettext('Translate with ') +

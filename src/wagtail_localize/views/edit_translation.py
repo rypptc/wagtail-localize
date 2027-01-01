@@ -11,6 +11,7 @@ from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import models, transaction
+from django.db.models import F
 from django.forms import Media
 from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -1465,7 +1466,13 @@ def restore_translated_rich_text(template, strings, translations):
     return restore_strings(template, translated_strings)
 
 
-def apply_machine_translation(translation_id, user, machine_translator):
+def apply_machine_translation(
+    translation_id, user, machine_translator, replace_outdated=False
+):
+    """
+    Translates the texts that don't have a translation. The translations whose source
+    text has changed are only replaced if replace_outdated is True.
+    """
     translation = get_object_or_404(Translation, id=translation_id)
 
     instance = translation.get_target_instance()
@@ -1477,10 +1484,16 @@ def apply_machine_translation(translation_id, user, machine_translator):
     ):
         raise Http404
 
-    # The texts that were never translated. A translation whose source text changed
-    # is left for a person to review
+    translations_to_keep = UnitTranslation.objects.filter(
+        locale=translation.target_locale
+    )
+    if replace_outdated:
+        translations_to_keep = translations_to_keep.filter(
+            translated_from=F("unit__source_text")
+        )
+
     units = translation.source.translationunit_set.filter(active=True).exclude(
-        translations__locale=translation.target_locale
+        pk__in=translations_to_keep.values("unit_id")
     )
     if not units:
         return False
@@ -1499,6 +1512,12 @@ def apply_machine_translation(translation_id, user, machine_translator):
         translation.source.locale, translation.target_locale, texts.keys()
     )
 
+    # Without replace_outdated, a translation saved in the meantime is kept
+    if replace_outdated:
+        save_translation = UnitTranslation.objects.update_or_create
+    else:
+        save_translation = UnitTranslation.objects.get_or_create
+
     with transaction.atomic():
         for unit in units:
             if unit.rich:
@@ -1511,7 +1530,7 @@ def apply_machine_translation(translation_id, user, machine_translator):
                 # Don't create a translation if the machine can't provide
                 continue
 
-            UnitTranslation.objects.get_or_create(
+            save_translation(
                 unit=unit,
                 locale=translation.target_locale,
                 defaults={
@@ -1520,6 +1539,8 @@ def apply_machine_translation(translation_id, user, machine_translator):
                     "translation_type": UnitTranslation.TRANSLATION_TYPE_MACHINE,
                     "tool_name": machine_translator.display_name,
                     "last_translated_by": user,
+                    "has_error": False,
+                    "field_error": "",
                 },
             )
 
@@ -1532,7 +1553,12 @@ def machine_translate(request, translation_id):
     if machine_translator is None:
         raise Http404
 
-    if apply_machine_translation(translation_id, request.user, machine_translator):
+    if apply_machine_translation(
+        translation_id,
+        request.user,
+        machine_translator,
+        replace_outdated="replace_outdated" in request.POST,
+    ):
         messages.success(
             request,
             _("Successfully translated with {}.").format(

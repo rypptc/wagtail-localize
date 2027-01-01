@@ -3589,6 +3589,46 @@ class TestMachineTranslateView(EditTranslationTestData, TestCase):
         self.assertFalse(UnitTranslation.objects.filter(unit__rich=True).exists())
         self.assertTrue(UnitTranslation.objects.filter(unit__rich=False).exists())
 
+    def test_machine_translate_translations_to_review(self):
+        translation = create_translation(
+            translation_of="A char field",
+            context=TranslationContext.objects.get(path="test_charfield"),
+            locale=self.fr_locale,
+            data="Un champ de caractères",
+            translation_type=UnitTranslation.TRANSLATION_TYPE_MANUAL,
+        )
+        up_to_date = create_translation(
+            translation_of="A text field",
+            context=TranslationContext.objects.get(path="test_textfield"),
+            locale=self.fr_locale,
+            data="Un champ de texte",
+            translation_type=UnitTranslation.TRANSLATION_TYPE_MANUAL,
+        )
+        self.page_source.translationunit_set.filter(location="test_charfield").update(
+            source_text="A changed char field"
+        )
+        url = reverse(
+            "wagtail_localize:machine_translate", args=[self.page_translation.id]
+        )
+
+        # They are kept by default
+        self.client.post(url)
+        translation.refresh_from_db()
+        self.assertEqual(translation.data, "Un champ de caractères")
+
+        # They are replaced if the translator asks for it
+        self.client.post(url, {"replace_outdated": "on"})
+        translation.refresh_from_db()
+        self.assertEqual(translation.data, "field char changed A")
+        self.assertEqual(translation.translated_from, "A changed char field")
+        self.assertEqual(
+            translation.translation_type, UnitTranslation.TRANSLATION_TYPE_MACHINE
+        )
+
+        # A translation that is up to date is never replaced
+        up_to_date.refresh_from_db()
+        self.assertEqual(up_to_date.data, "Un champ de texte")
+
     def test_machine_translate_snippet(self):
         response = self.client.post(
             reverse(
