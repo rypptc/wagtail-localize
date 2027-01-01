@@ -1929,7 +1929,7 @@ class TestPublishTranslation(EditTranslationTestData, APITestCase):
             [message.level_tag for message in messages], ["success", "warning"]
         )
         self.assertIn(
-            "The original text of some translations has changed. Review them below.",
+            "Some translations need a review. You can see them below.",
             messages[1].message,
         )
 
@@ -1948,6 +1948,10 @@ class TestPublishTranslation(EditTranslationTestData, APITestCase):
             if translation["needs_review"]
         ]
         self.assertEqual(to_review, ["A char field"])
+        self.assertIn(
+            "The original text has changed",
+            [item["comment"] for item in translations if item["needs_review"]][0],
+        )
 
     def test_publish_page_translation_with_new_field_error(self):
         translation = create_translation(

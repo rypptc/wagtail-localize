@@ -204,6 +204,7 @@ class TestConvertTranslations(TestCase):
         self.assertIn("Les levures sont", translation.data)
         self.assertIn('See <a href="https://a.org">the study</a>', translation.data)
         self.assertIsNone(translation.translated_from)
+        self.assertIn("Some paragraphs are not translated", translation.get_comment())
 
     def test_links_changed_in_a_language(self):
         self.translate_rich_text()

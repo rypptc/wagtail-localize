@@ -681,9 +681,7 @@ def edit_translation(request, translation: Translation, instance):
                 ).exists():
                     messages.warning(
                         request,
-                        _(
-                            "The original text of some translations has changed. Review them below."
-                        ),
+                        _("Some translations need a review. You can see them below."),
                     )
 
         return redirect(request.path)

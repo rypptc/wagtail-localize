@@ -2309,6 +2309,16 @@ class UnitTranslation(models.Model):
         Returns:
             str: A comment to display to the user.
         """
+        if self.translated_from is None:
+            return _(
+                "Some paragraphs are not translated. Complete the translation and save it."
+            )
+
+        if self.translated_from != self.unit.source_text:
+            return _(
+                "The original text has changed. Review the translation and save it."
+            )
+
         if self.tool_name:
             return _("Translated with {tool_name} on {date}").format(
                 tool_name=self.tool_name, date=self.updated_at.strftime(DATE_FORMAT)

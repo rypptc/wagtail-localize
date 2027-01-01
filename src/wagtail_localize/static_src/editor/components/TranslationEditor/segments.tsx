@@ -623,21 +623,17 @@ const EditorStringSegment: FunctionComponent<EditorStringSegmentProps> = ({
         };
 
         if (translation && translation.comment) {
-            let message = translation.comment;
             let icon = <Icon name="check" className="icon--green" />;
 
             if (translation.isErrored) {
                 icon = <Icon name="warning" className="icon--red" />;
             } else if (translation.needsReview) {
-                message = gettext(
-                    'The original text has changed. Review the translation and save it.'
-                );
                 icon = <Icon name="warning" />;
             }
 
             comment = (
                 <>
-                    {message}
+                    {translation.comment}
                     {icon}
                 </>
             );
