@@ -47,21 +47,21 @@ class UpdateTranslationsForm(forms.Form):
 
         if self._has_machine_translator:
             self.fields["publish_translations"].help_text = gettext_lazy(
-                "Apply the updates and publish immediately. The changes will use "
-                "the original language until translated unless you also select "
-                '"Use machine translation".'
+                "Apply the updates and publish immediately. New texts will use "
+                "the original language until translated, unless you also select "
+                '"Use machine translation". Changed texts will keep their current '
+                "translation until reviewed."
             )
             self.fields["use_machine_translation"] = forms.BooleanField(
                 label=gettext_lazy("Use machine translation"),
-                help_text=gettext_lazy(
-                    "Apply machine translations to the incoming changes."
-                ),
+                help_text=gettext_lazy("Apply machine translations to the new texts."),
                 required=False,
             )
         else:
             self.fields["publish_translations"].help_text = gettext_lazy(
-                "Apply the updates and publish immediately. The changes will use "
-                "the original language until translated."
+                "Apply the updates and publish immediately. New texts will use "
+                "the original language until translated. Changed texts will keep "
+                "their current translation until reviewed."
             )
 
 

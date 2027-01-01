@@ -86,6 +86,22 @@ class TestTranslationUnits(TestCase):
         self.assertEqual(changed_unit.translations.get(), translation)
         self.assertFalse(self.is_up_to_date("test_charfield"))
 
+    def test_publishing_keeps_a_translation_to_review(self):
+        create_translation(
+            "Tracking Wild Yeast", "test_charfield", self.fr_locale, "Levures sauvages"
+        )
+
+        self.page.test_charfield = "Tracking Wild Yeast at Home"
+        self.sync()
+        self.translation.save_target()
+
+        fr_page = self.page.get_translation(self.fr_locale)
+        self.assertEqual(fr_page.test_charfield, "Levures sauvages")
+
+        # It still counts as not translated
+        total, translated = self.translation.get_progress()
+        self.assertEqual(translated, 0)
+
     def test_a_removed_text_keeps_its_unit_and_translation(self):
         create_translation(
             "Tracking Wild Yeast", "test_charfield", self.fr_locale, "Levures sauvages"

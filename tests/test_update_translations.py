@@ -718,7 +718,9 @@ class TestUpdateTranslations(TestCase, WagtailTestUtils):
 
         self.assertContains(
             response,
-            "Apply the updates and publish immediately. The changes will use the original language until translated.",
+            "Apply the updates and publish immediately. New texts will use "
+            "the original language until translated. Changed texts will keep "
+            "their current translation until reviewed.",
         )
         self.assertNotContains(response, "use_machine_translation")
         self.assertNotIn("use_machine_translation", response.context["form"].fields)
@@ -740,9 +742,10 @@ class TestUpdateTranslations(TestCase, WagtailTestUtils):
 
         self.assertContains(
             response,
-            "Apply the updates and publish immediately. The changes will use "
-            "the original language until translated unless you also select "
-            "&quot;Use machine translation&quot;.",
+            "Apply the updates and publish immediately. New texts will use "
+            "the original language until translated, unless you also select "
+            "&quot;Use machine translation&quot;. Changed texts will keep their "
+            "current translation until reviewed.",
         )
 
     def test_post_update_page_translation_with_publish_translations_and_use_machine_translation(

@@ -638,6 +638,7 @@ class TranslationSource(models.Model):
         units = (
             TranslationUnit.objects.filter(source=self, active=True)
             .annotate_translation(locale)
+            .annotate_saved_translation(locale)
             .select_related("context")
         )
 
@@ -660,7 +661,8 @@ class TranslationSource(models.Model):
             if unit.translation:
                 text = unit.translation
             elif fallback:
-                text = unit.source_text
+                # If the source changed, keep the translation until it's reviewed
+                text = unit.saved_translation or unit.source_text
             else:
                 raise MissingTranslationError(unit, locale)
 
@@ -2013,6 +2015,19 @@ class TranslationUnitQuerySet(models.QuerySet):
         )
 
         return self.annotate(translation=Subquery(translations.values("data")))
+
+    def annotate_saved_translation(self, locale):
+        """
+        Adds a 'saved_translation' field like 'translation', but that also has the
+        translations whose source text has changed since they were made.
+        """
+        translations = UnitTranslation.objects.filter(
+            unit_id=OuterRef("pk"),
+            locale_id=pk(locale),
+            has_error=False,
+        )
+
+        return self.annotate(saved_translation=Subquery(translations.values("data")))
 
 
 class TranslationUnit(BaseSegment):
