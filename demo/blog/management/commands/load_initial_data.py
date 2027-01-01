@@ -25,11 +25,12 @@ from wagtail.users.models import UserProfile
 
 from blog.models import BlogIndexPage, BlogPage, Person
 from wagtail_localize.models import (
-    StringSegment,
-    StringTranslation,
     Translation,
     TranslationSource,
+    TranslationUnit,
+    UnitTranslation,
 )
+from wagtail_localize.strings import StringValue, extract_strings, restore_strings
 
 
 IMAGES_DIR = (
@@ -595,14 +596,34 @@ FRENCH_TRANSLATIONS: dict[str, str] = {
 TRANSLATED_POST_SLUG = "bread-circuses"
 
 
+def get_french_text(unit: TranslationUnit) -> str | None:
+    """
+    The French text of a unit, or None if FRENCH_TRANSLATIONS doesn't have it. Rich
+    text is looked up by paragraph.
+    """
+    if not unit.rich:
+        return FRENCH_TRANSLATIONS.get(unit.source_text)
+
+    template, strings = extract_strings(unit.source_text)
+    if not any(string.data in FRENCH_TRANSLATIONS for string, _attrs in strings):
+        return None
+    return restore_strings(
+        template,
+        [
+            (StringValue(FRENCH_TRANSLATIONS.get(string.data, string.data)), attrs)
+            for string, attrs in strings
+        ],
+    )
+
+
 def translate_to_french(instance, locale: Locale, user) -> Translation:
     """
     Create and publish the French translation of `instance`.
 
     These are the same four steps the admin runs when an editor submits an object for
     translation, fills in the segments and publishes: take a snapshot of the source,
-    open a translation into the target locale, write a translation for each string
-    segment, then write and publish the translated object.
+    open a translation into the target locale, write a translation for each unit,
+    then write and publish the translated object.
     """
     source, _created = TranslationSource.get_or_create_from_instance(instance)
     translation, _created = Translation.objects.get_or_create(
@@ -610,20 +631,17 @@ def translate_to_french(instance, locale: Locale, user) -> Translation:
         target_locale=locale,
     )
 
-    segments = StringSegment.objects.filter(source=source).select_related(
-        "string", "context"
-    )
-    for segment in segments:
-        french = FRENCH_TRANSLATIONS.get(segment.string.data)
+    for unit in TranslationUnit.objects.filter(source=source, active=True):
+        french = get_french_text(unit)
         if french is None:
             continue
-        StringTranslation.objects.get_or_create(
-            translation_of=segment.string,
+        UnitTranslation.objects.get_or_create(
+            unit=unit,
             locale=locale,
-            context=segment.context,
             defaults={
                 "data": french,
-                "translation_type": StringTranslation.TRANSLATION_TYPE_MANUAL,
+                "translated_from": unit.source_text,
+                "translation_type": UnitTranslation.TRANSLATION_TYPE_MANUAL,
                 "last_translated_by": user,
             },
         )

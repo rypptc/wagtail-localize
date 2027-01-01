@@ -155,12 +155,12 @@ def _target_page_id(translation):
 
 
 def _segment_ids(source):
-    """A source's StringSegment ids in page order, resolved during setup so the
+    """A source's TranslationUnit ids in page order, resolved during setup so the
     flows that save segments do not spend measured queries finding them."""
-    from wagtail_localize.models import StringSegment
+    from wagtail_localize.models import TranslationUnit
 
     return list(
-        StringSegment.objects.filter(source=source)
+        TranslationUnit.objects.filter(source=source)
         .order_by("order")
         .values_list("id", flat=True)
     )
@@ -855,7 +855,7 @@ def _update_translations_post_verify(ctx, size, response):
         raise RuntimeError("the target was not published.")
 
     source.refresh_from_db()
-    return source.stringsegment_set.count()
+    return source.translationunit_set.count()
 
 
 UPDATE_TRANSLATIONS_POST_PUBLISH = Flow(
@@ -1177,8 +1177,7 @@ def _refresh_segment_state(source):
     from wagtail_localize.models import (
         OverridableSegment,
         RelatedObjectSegment,
-        StringSegment,
-        TemplateSegment,
+        TranslationUnit,
     )
 
     return {
@@ -1188,8 +1187,7 @@ def _refresh_segment_state(source):
             .values_list("id", flat=True)
         )
         for model in (
-            StringSegment,
-            TemplateSegment,
+            TranslationUnit,
             RelatedObjectSegment,
             OverridableSegment,
         )
@@ -1209,7 +1207,7 @@ def _core_refresh_setup(ctx, size):
         raise RuntimeError(f"prepare() left no saved {size} source to refresh.")
 
     state = _refresh_segment_state(source)
-    if not state["StringSegment"]:
+    if not state["TranslationUnit"]:
         raise RuntimeError(
             f"the {size} source holds no string segments, so refreshing it "
             f"would measure a first extraction instead of a reconciliation."
@@ -1240,7 +1238,7 @@ def _core_refresh_verify(ctx, size, artifacts):
                 f"{ids} before, {after[name]} after."
             )
 
-    return len(after["StringSegment"])
+    return len(after["TranslationUnit"])
 
 
 CORE_REFRESH_SEGMENTS = Flow(
@@ -1256,7 +1254,7 @@ CORE_REFRESH_SEGMENTS = Flow(
     covers=(
         "TranslationSource.as_instance",
         "extract_segments over the stored content",
-        "String, TranslationContext and StringSegment get_or_create per segment",
+        "TranslationContext get_or_create and TranslationUnit update_or_create per unit",
         "deletion of the segments the extraction no longer mentions",
     ),
     workload_unit="string_segments",

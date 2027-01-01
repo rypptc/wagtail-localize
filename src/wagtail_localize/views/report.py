@@ -12,7 +12,7 @@ from wagtail.admin.views.reports import ReportView
 from wagtail.coreutils import get_content_languages
 from wagtail.models import get_translatable_models
 
-from wagtail_localize.models import StringSegment, StringTranslation, Translation
+from wagtail_localize.models import Translation, TranslationUnit, UnitTranslation
 
 
 class SourceTitleFilter(django_filters.CharFilter):
@@ -157,19 +157,20 @@ class TranslationsReportView(ReportView):
 
     def get_queryset(self):
         return Translation.objects.annotate(
-            # Check to see if there is at least one string segment that is not
-            # translated.
+            # Check to see if there is at least one unit that is not translated.
             waiting_for_translation=Exists(
-                StringSegment.objects.filter(source_id=OuterRef("source_id"))
+                TranslationUnit.objects.filter(
+                    source_id=OuterRef("source_id"), active=True
+                )
                 .annotate(
                     # Annotate here just to filter in the next subquery, as Django
                     # doesn't have support for nested OuterRefs.
                     _target_locale_id=OuterRef("target_locale_id"),
                     is_translated=Exists(
-                        StringTranslation.objects.filter(
-                            translation_of_id=OuterRef("string_id"),
-                            context_id=OuterRef("context_id"),
+                        UnitTranslation.objects.filter(
+                            unit_id=OuterRef("pk"),
                             locale_id=OuterRef("_target_locale_id"),
+                            translated_from=OuterRef("source_text"),
                             has_error=False,
                         )
                     ),

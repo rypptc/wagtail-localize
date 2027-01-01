@@ -19,6 +19,7 @@ from tests.testapp.models import (
 from wagtail_localize.segments import (
     OverridableSegmentValue,
     RelatedObjectSegmentValue,
+    RichTextSegmentValue,
     StringSegmentValue,
     TemplateSegmentValue,
 )
@@ -127,9 +128,10 @@ class TestSegmentExtraction(TestCase):
         page = make_test_page(test_richtextfield=RICH_TEXT_TEST_INPUT)
         segments = extract_segments(page)
 
+        # The whole field is one unit
         self.assertEqual(
             segments,
-            [segment.wrap("test_richtextfield") for segment in RICH_TEXT_TEST_OUTPUT],
+            [RichTextSegmentValue("test_richtextfield", RICH_TEXT_TEST_INPUT)],
         )
 
     def test_null_richtextfield(self):
@@ -303,11 +305,13 @@ class TestSegmentExtractionWithStreamField(TestCase):
 
         segments = extract_segments(page)
 
+        # The whole block is one unit
         self.assertEqual(
             segments,
             [
-                segment.wrap(f"test_streamfield.{block_id}")
-                for segment in RICH_TEXT_TEST_OUTPUT
+                RichTextSegmentValue(
+                    f"test_streamfield.{block_id}", RICH_TEXT_TEST_INPUT
+                )
             ],
         )
 

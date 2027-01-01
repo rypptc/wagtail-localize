@@ -14,6 +14,7 @@ from wagtail_localize.fields import copy_synchronised_fields
 from wagtail_localize.segments import (
     OverridableSegmentValue,
     RelatedObjectSegmentValue,
+    RichTextSegmentValue,
     StringSegmentValue,
     TemplateSegmentValue,
 )
@@ -160,10 +161,7 @@ class TestSegmentIngestion(TestCase):
             translated_page,
             self.src_locale,
             self.locale,
-            [
-                segment.wrap("test_richtextfield")
-                for segment in RICH_TEXT_TEST_FRENCH_SEGMENTS
-            ],
+            [RichTextSegmentValue("test_richtextfield", RICH_TEXT_TEST_OUTPUT)],
         )
 
         self.assertEqual(translated_page.test_richtextfield, RICH_TEXT_TEST_OUTPUT)
@@ -452,8 +450,9 @@ class TestSegmentIngestionWithStreamField(TestCase):
             self.src_locale,
             self.locale,
             [
-                segment.wrap(f"test_streamfield.{block_id}")
-                for segment in RICH_TEXT_TEST_FRENCH_SEGMENTS
+                RichTextSegmentValue(
+                    f"test_streamfield.{block_id}", RICH_TEXT_TEST_OUTPUT
+                )
             ],
         )
 

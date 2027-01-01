@@ -6,9 +6,8 @@ from wagtail.models import Locale
 from wagtail.test.utils import WagtailTestUtils
 
 from tests.testapp.models import TestSnippet
+from tests.utils import create_translation
 from wagtail_localize.models import (
-    String,
-    StringTranslation,
     Translation,
     TranslationContext,
     TranslationSource,
@@ -88,7 +87,7 @@ class TestTranslationReport(TestCase, WagtailTestUtils):
         self.test_charfield_context = TranslationContext.objects.get(
             path="test_charfield"
         )
-        self.test_content_string = String.objects.get(data="Test content")
+        self.test_content_string = "Test content"
 
     def test_get_empty_report(self):
         Translation.objects.all().delete()
@@ -216,7 +215,7 @@ class TestTranslationReport(TestCase, WagtailTestUtils):
         )
 
     def test_filter_by_waiting_for_translation_true(self):
-        StringTranslation.objects.create(
+        create_translation(
             translation_of=self.test_content_string,
             context=self.test_charfield_context,
             locale=self.fr_locale,
@@ -237,7 +236,7 @@ class TestTranslationReport(TestCase, WagtailTestUtils):
         self.assertNotIn(self.blog_post_translation, response.context["object_list"])
 
     def test_filter_by_waiting_for_translation_false(self):
-        StringTranslation.objects.create(
+        create_translation(
             translation_of=self.test_content_string,
             context=self.test_charfield_context,
             locale=self.fr_locale,

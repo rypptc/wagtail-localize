@@ -6,9 +6,7 @@ from wagtail import blocks
 from wagtail.fields import RichTextField, StreamField
 from wagtail.rich_text import RichText
 
-from wagtail_localize.strings import restore_strings
-
-from .types import OverridableSegmentValue, StringSegmentValue
+from .types import OverridableSegmentValue, RichTextSegmentValue
 
 
 def unquote_path_component(text):
@@ -21,49 +19,16 @@ def unquote_path_component(text):
     return text[1:-1].replace("\\'", "'").replace("\\\\", "\\")
 
 
-def organise_template_segments(segments):
+def get_rich_text_html(segments):
     """
-    Organises the segments for a RichTextField or RichTextBlock to prepare them for recombining.
-
-    This takes a single TemplateValue segment, and zero or more StringValueSegments/OverridableValueSegments.
-    It detects the TemplateValue and groups the OverridableValueSegments with their StringValueSegments.
-
-    Arguments:
-        segments (list[StringValueSegment, TemplateValueSegment, or OverridableValueSegment]): The segments to organise.
-
-    Returns:
-        tuple[string, string, list[tuple[string, dict]]]: Returns a 3-tuple. The first component is the template format,
-            the second component is the template itself as a string, the third component is a list of 2-tuples that
-            represent translated strings to be reinserted into the template. These 2-tuples contain the string itself
-            and a dict of HTML attributes to insert back into the string.
+    Returns the HTML of a RichTextField or RichTextBlock, which has a single segment.
     """
-    # The first segment is always the template, followed by the texts in order of their position
+    if len(segments) != 1 or not isinstance(segments[0], RichTextSegmentValue):
+        raise ValueError(
+            f"Rich text must have a single rich text segment. Found {segments!r}"
+        )
 
-    segments.sort(key=lambda segment: segment.order)
-    template = segments[0]
-    xrefs = {
-        unquote_path_component(segment.path): segment.data
-        for segment in segments
-        if isinstance(segment, OverridableSegmentValue) and segment.data
-    }
-
-    def translate_href(attrs):
-        """Update href in segments with their translated values."""
-        if attrs:
-            for val in attrs.values():
-                if val and "href" in val and val["href"] in xrefs:
-                    val["href"] = xrefs[val["href"]]
-        return attrs
-
-    return (
-        template.format,
-        template.template,
-        [
-            (segment.string, translate_href(segment.attrs))
-            for segment in segments[1:]
-            if isinstance(segment, StringSegmentValue)
-        ],
-    )
+    return segments[0].html
 
 
 def handle_related_object(related_model, src_locale, tgt_locale, segments):
@@ -156,12 +121,7 @@ class StreamFieldSegmentsWriter:
                 return segment.render_text()
 
         elif isinstance(block_type, blocks.RichTextBlock):
-            segment_format, template, strings = organise_template_segments(segments)
-            if segment_format != "html":
-                raise ValueError(
-                    f"RichTextBlock can only contain HTML segments. Found {segment_format}"
-                )
-            return RichText(restore_strings(template, strings))
+            return RichText(get_rich_text_html(segments))
 
         elif isinstance(block_type, blocks.ChooserBlock):
             return self.handle_related_object_block(block_value, segments)
@@ -305,15 +265,7 @@ def ingest_segments(original_obj, translated_obj, src_locale, tgt_locale, segmen
             setattr(translated_obj, field_name, data)
 
         elif isinstance(field, RichTextField):
-            segment_format, template, strings = organise_template_segments(
-                field_segments
-            )
-            if segment_format != "html":
-                raise ValueError(
-                    f"RichTextField can only contain HTML segments. Found {segment_format}"
-                )
-            html = restore_strings(template, strings)
-            setattr(translated_obj, field_name, html)
+            setattr(translated_obj, field_name, get_rich_text_html(field_segments))
 
         elif isinstance(field, models.TextField | models.CharField):
             if len(field_segments) > 1:

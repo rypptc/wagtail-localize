@@ -14,10 +14,10 @@ from wagtail.test.utils import WagtailTestUtils
 
 from tests.testapp.models import NonTranslatableSnippet, TestSnippet
 from wagtail_localize.models import (
-    StringSegment,
-    StringTranslation,
     Translation,
     TranslationSource,
+    TranslationUnit,
+    UnitTranslation,
 )
 
 from .utils import (
@@ -413,8 +413,8 @@ class TestUpdateTranslations(TestCase, WagtailTestUtils):
         )
 
         # Check that the new string was submitted
-        string_segment = StringSegment.objects.get(context__path="test_charfield")
-        self.assertEqual(string_segment.string.data, "Edited blog post")
+        string_segment = TranslationUnit.objects.get(context__path="test_charfield")
+        self.assertEqual(string_segment.source_text, "Edited blog post")
 
         # The FR version shouldn't be updated yet
         self.fr_blog_post.refresh_from_db()
@@ -530,8 +530,8 @@ class TestUpdateTranslations(TestCase, WagtailTestUtils):
         )
 
         # Check that the new string was submitted
-        string_segment = StringSegment.objects.get(context__path="test_charfield")
-        self.assertEqual(string_segment.string.data, "Edited blog post")
+        string_segment = TranslationUnit.objects.get(context__path="test_charfield")
+        self.assertEqual(string_segment.source_text, "Edited blog post")
 
         # The FR version shouldn't be updated
         self.fr_blog_post.refresh_from_db()
@@ -798,12 +798,8 @@ class TestUpdateTranslations(TestCase, WagtailTestUtils):
         )
         translation = translation_source.translations.get(target_locale=fr)
 
-        string_segment = translation.source.stringsegment_set.get(
-            string__data="Edited blog post"
+        string_segment = translation.source.translationunit_set.get(
+            source_text="Edited blog post"
         )
-        string_translation = StringTranslation.objects.get(
-            translation_of_id=string_segment.string_id,
-            locale=fr,
-            context_id=string_segment.context_id,
-        )
+        string_translation = UnitTranslation.objects.get(unit=string_segment, locale=fr)
         self.assertEqual(string_translation.data, "post blog Edited")

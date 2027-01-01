@@ -57,12 +57,12 @@ from wagtail_localize.machine_translators import get_machine_translator
 from wagtail_localize.models import (
     OverridableSegment,
     SegmentOverride,
-    StringSegment,
-    StringTranslation,
     Translation,
     TranslationSource,
+    TranslationUnit,
+    UnitTranslation,
 )
-from wagtail_localize.segments import StringSegmentValue
+from wagtail_localize.strings import StringValue
 
 
 if WAGTAIL_VERSION >= (8, 0):
@@ -85,29 +85,15 @@ class UserSerializer(serializers.ModelSerializer):
         fields = ["full_name", "avatar_url"]
 
 
-class StringTranslationSerializer(serializers.ModelSerializer):
-    string_id = serializers.ReadOnlyField(source="translation_of_id")
-    segment_id = serializers.SerializerMethodField("get_segment_id")
+class UnitTranslationSerializer(serializers.ModelSerializer):
+    segment_id = serializers.ReadOnlyField(source="unit_id")
     error = serializers.ReadOnlyField(source="get_error")
     comment = serializers.ReadOnlyField(source="get_comment")
     last_translated_by = UserSerializer()
 
-    def get_segment_id(self, translation):
-        if "translation_source" in self.context:
-            translation_source = self.context["translation_source"]
-            return (
-                translation_source.stringsegment_set.filter(
-                    string_id=translation.translation_of_id,
-                    context_id=translation.context_id,
-                )
-                .values_list("id", flat=True)
-                .first()
-            )
-
     class Meta:
-        model = StringTranslation
+        model = UnitTranslation
         fields = [
-            "string_id",
             "segment_id",
             "data",
             "error",
@@ -584,20 +570,15 @@ def edit_translation(request, translation: Translation, instance):
                 # Refresh instance to title in success message is up to date
                 instance.refresh_from_db()
 
-                string_segments = translation.source.stringsegment_set.all().order_by(
-                    "order"
-                )
-                string_translations = string_segments.get_translations(
-                    translation.target_locale
-                )
+                units = translation.source.translationunit_set.filter(active=True)
 
                 # Using annotate_translation as this ignores errors by default (so both errors and missing segments treated the same)
                 if (
-                    string_segments.annotate_translation(translation.target_locale)
+                    units.annotate_translation(translation.target_locale)
                     .filter(translation__isnull=True)
                     .exists()
                 ):
-                    # One or more strings had an error
+                    # One or more units have an error or no up to date translation
                     messages.warning(
                         request,
                         _(
@@ -619,8 +600,12 @@ def edit_translation(request, translation: Translation, instance):
 
         return redirect(request.path)
 
-    string_segments = translation.source.stringsegment_set.all().order_by("order")
-    string_translations = string_segments.get_translations(translation.target_locale)
+    units = translation.source.translationunit_set.filter(active=True).order_by("order")
+    unit_translations = UnitTranslation.objects.filter(
+        unit__in=units,
+        locale=translation.target_locale,
+        translated_from=models.F("unit__source_text"),
+    )
 
     overridable_segments = translation.source.overridablesegment_set.all().order_by(
         "order"
@@ -657,8 +642,8 @@ def edit_translation(request, translation: Translation, instance):
 
         # Set to the ID of a string segment that represents the title.
         # If this segment has a translation, the title will be replaced with that translation.
-        with contextlib.suppress(StringSegment.DoesNotExist):
-            title_segment_id = string_segments.get(context__path="title").id
+        with contextlib.suppress(TranslationUnit.DoesNotExist):
+            title_segment_id = units.get(context__path="title").id
 
     machine_translator = None
     translator = get_machine_translator()
@@ -672,13 +657,13 @@ def edit_translation(request, translation: Translation, instance):
 
     segments = []
 
-    for segment in string_segments:
+    for unit in units:
         try:
             location_info = get_segment_location_info(
                 source_instance,
                 tab_helper,
-                segment.context.path,
-                segment.context.get_field_path(source_instance),
+                unit.context.path,
+                unit.context.get_field_path(source_instance),
             )
         except FieldHasNoEditPanelError:
             continue
@@ -686,18 +671,18 @@ def edit_translation(request, translation: Translation, instance):
         segments.append(
             {
                 "type": "string",
-                "id": segment.id,
-                "contentPath": segment.context.path,
-                "source": segment.string.data,
+                "id": unit.id,
+                "contentPath": unit.context.path,
+                "source": unit.source_text,
                 "location": location_info,
                 "editUrl": reverse(
                     "wagtail_localize:edit_string_translation",
                     kwargs={
                         "translation_id": translation.id,
-                        "string_segment_id": segment.id,
+                        "string_segment_id": unit.id,
                     },
                 ),
-                "order": segment.order,
+                "order": unit.order,
             }
         )
 
@@ -1031,10 +1016,9 @@ def edit_translation(request, translation: Translation, instance):
                 # We serialize the translation data using Django REST Framework.
                 # This gives us a consistent representation with the APIs so we
                 # can dynamically update translations in the view.
-                "initialStringTranslations": StringTranslationSerializer(
-                    string_translations,
+                "initialStringTranslations": UnitTranslationSerializer(
+                    unit_translations,
                     many=True,
-                    context={"translation_source": translation.source},
                 ).data,
                 "initialOverrides": SegmentOverrideSerializer(
                     segment_overrides,
@@ -1190,23 +1174,22 @@ def restart_translation(request, translation, instance):
 @authentication_classes([SessionAuthentication])
 def edit_string_translation(request, translation_id, string_segment_id):
     translation = get_object_or_404(Translation, id=translation_id)
-    string_segment = get_object_or_404(StringSegment, id=string_segment_id)
-
-    if string_segment.context.object_id != translation.source.object_id:
-        raise Http404
+    unit = get_object_or_404(
+        TranslationUnit, id=string_segment_id, source=translation.source, active=True
+    )
 
     instance = translation.get_target_instance()
     if not user_can_edit_instance(request.user, instance):
         raise PermissionDenied
 
     if request.method == "PUT":
-        string_translation, created = StringTranslation.objects.update_or_create(
-            translation_of_id=string_segment.string_id,
+        unit_translation, created = UnitTranslation.objects.update_or_create(
+            unit=unit,
             locale_id=translation.target_locale_id,
-            context_id=string_segment.context_id,
             defaults={
                 "data": request.POST["value"],
-                "translation_type": StringTranslation.TRANSLATION_TYPE_MANUAL,
+                "translated_from": unit.source_text,
+                "translation_type": UnitTranslation.TRANSLATION_TYPE_MANUAL,
                 "tool_name": "",
                 "last_translated_by": request.user,
                 "has_error": False,
@@ -1215,27 +1198,20 @@ def edit_string_translation(request, translation_id, string_segment_id):
         )
 
         return Response(
-            StringTranslationSerializer(
-                string_translation, context={"translation_source": translation.source}
-            ).data,
+            UnitTranslationSerializer(unit_translation).data,
             status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
         )
 
     elif request.method == "DELETE":
-        string_translation = StringTranslation.objects.filter(
-            translation_of_id=string_segment.string_id,
-            locale_id=translation.target_locale_id,
-            context_id=string_segment.context_id,
+        unit_translation = UnitTranslation.objects.filter(
+            unit=unit, locale_id=translation.target_locale_id
         ).first()
 
-        if string_translation:
-            string_translation.delete()
+        if unit_translation:
+            unit_translation.delete()
 
             return Response(
-                StringTranslationSerializer(
-                    string_translation,
-                    context={"translation_source": translation.source},
-                ).data,
+                UnitTranslationSerializer(unit_translation).data,
                 status=status.HTTP_200_OK,
             )
 
@@ -1384,58 +1360,45 @@ def apply_machine_translation(translation_id, user, machine_translator):
     ):
         raise Http404
 
-    # Get segments
-    segments = defaultdict(list)
-    for string_segment in translation.source.stringsegment_set.all().select_related(
-        "context", "string"
-    ):
-        segment = StringSegmentValue(
-            string_segment.context.path, string_segment.string.as_value()
-        ).with_order(string_segment.order)
-        if string_segment.attrs:
-            segment.attrs = json.loads(string_segment.attrs)
+    # The plain texts that were never translated. A translation whose source text
+    # changed is left for a person to review
+    units = translation.source.translationunit_set.filter(
+        active=True, rich=False
+    ).exclude(translations__locale=translation.target_locale)
 
-        # Don't translate if there already is a translation
-        if StringTranslation.objects.filter(
-            translation_of_id=string_segment.string_id,
-            locale=translation.target_locale,
-            context_id=string_segment.context_id,
-        ).exists():
-            continue
+    # Group them by text, to send each text only once
+    units_by_text = defaultdict(list)
+    for unit in units:
+        units_by_text[StringValue(unit.source_text)].append(unit)
 
-        segments[segment.string].append(
-            (string_segment.string_id, string_segment.context_id)
-        )
+    if not units_by_text:
+        return False
 
-    if segments:
-        translations = machine_translator.translate(
-            translation.source.locale, translation.target_locale, segments.keys()
-        )
+    translations = machine_translator.translate(
+        translation.source.locale, translation.target_locale, units_by_text.keys()
+    )
 
-        with transaction.atomic():
-            for string, contexts in segments.items():
-                if (
-                    translations.get(string) is None
-                    or translations[string].data is None
-                ):
-                    # Don't create a translation if the machine can't provide
-                    continue
-                for string_id, context_id in contexts:
-                    StringTranslation.objects.get_or_create(
-                        translation_of_id=string_id,
-                        locale=translation.target_locale,
-                        context_id=context_id,
-                        defaults={
-                            "data": translations[string].data,
-                            "translation_type": StringTranslation.TRANSLATION_TYPE_MACHINE,
-                            "tool_name": machine_translator.display_name,
-                            "last_translated_by": user,
-                            "has_error": False,
-                            "field_error": "",
-                        },
-                    )
-        return True
-    return False
+    with transaction.atomic():
+        for text, text_units in units_by_text.items():
+            translated = translations.get(text)
+            if translated is None or translated.data is None:
+                # Don't create a translation if the machine can't provide
+                continue
+
+            for unit in text_units:
+                UnitTranslation.objects.get_or_create(
+                    unit=unit,
+                    locale=translation.target_locale,
+                    defaults={
+                        "data": translated.data,
+                        "translated_from": unit.source_text,
+                        "translation_type": UnitTranslation.TRANSLATION_TYPE_MACHINE,
+                        "tool_name": machine_translator.display_name,
+                        "last_translated_by": user,
+                    },
+                )
+
+    return True
 
 
 @require_POST

@@ -60,3 +60,64 @@ def make_user_translate_but_not_edit():
         Permission.objects.get(codename="submit_translation"),
     )
     user.save()
+
+
+def get_unit(text, context, source=None):
+    """
+    The active translation unit with this source text in this field.
+    ``context`` is a TranslationContext or a content path.
+    """
+    from wagtail_localize.models import (
+        TranslationContext,
+        TranslationUnit,
+    )
+
+    units = TranslationUnit.objects.filter(active=True)
+    if isinstance(context, TranslationContext):
+        units = units.filter(context=context)
+    else:
+        units = units.filter(context__path=context)
+    if source is not None:
+        units = units.filter(source=source)
+    units = [unit for unit in units if unit.source_text == text]
+    if len(units) != 1:
+        raise ValueError(f"{len(units)} units with {text!r} in {context}")
+    return units[0]
+
+
+def create_translation(translation_of, context, locale, data, **fields):
+    """
+    Saves the translation of the unit with the source text ``translation_of``
+    in ``context`` (see ``get_unit``), made from its current text unless
+    ``translated_from`` is given.
+    """
+    from wagtail_localize.models import (
+        UnitTranslation,
+    )
+
+    unit = get_unit(translation_of, context, source=fields.pop("source", None))
+    fields.setdefault("translated_from", unit.source_text)
+    return UnitTranslation.objects.create(
+        unit=unit, locale_id=getattr(locale, "pk", locale), data=data, **fields
+    )
+
+
+def create_removed_unit(source, path, text):
+    """
+    A unit of ``source`` at a place that no longer exists in it: its
+    translations are kept for reference, as obsolete PO entries.
+    """
+    from wagtail_localize.models import TranslationContext, TranslationUnit
+
+    context, _created = TranslationContext.objects.get_or_create(
+        object_id=source.object_id, path=path
+    )
+    return TranslationUnit.objects.create(
+        source=source,
+        context=context,
+        order=0,
+        location=path,
+        location_id=TranslationUnit.get_location_id(path),
+        source_text=text,
+        active=False,
+    )

@@ -10,12 +10,11 @@ from wagtail.models import TranslatableMixin
 from wagtail_localize.segments import (
     OverridableSegmentValue,
     RelatedObjectSegmentValue,
+    RichTextSegmentValue,
     StringSegmentValue,
-    TemplateSegmentValue,
 )
 
 from ..fields import get_translatable_fields
-from ..strings import extract_strings
 
 
 def _get_page():
@@ -87,27 +86,7 @@ class StreamFieldSegmentExtractor:
             return [StringSegmentValue("", block_value)]
 
         elif isinstance(block_type, blocks.RichTextBlock):
-            template, strings = extract_strings(block_value.source)
-
-            # Find all unique href values
-            hrefs = set()
-            for _string, attrs in strings:
-                for tag_attrs in attrs.values():
-                    if "href" in tag_attrs:
-                        hrefs.add(tag_attrs["href"])
-
-            ret = (
-                [TemplateSegmentValue("", "html", template, len(strings))]
-                + [
-                    StringSegmentValue("", string, attrs=attrs)
-                    for string, attrs in strings
-                ]
-                + [
-                    OverridableSegmentValue(quote_path_component(href), href)
-                    for href in sorted(hrefs)
-                ]
-            )
-            return ret
+            return [RichTextSegmentValue("", block_value.source)]
 
         elif isinstance(block_type, blocks.ChooserBlock):
             return self.handle_related_object_block(block_value)
@@ -297,28 +276,7 @@ def extract_segments(instance):
             value = field.value_from_object(instance)
 
             if is_translatable:
-                template, strings = extract_strings(value)
-
-                # Find all unique href values
-                hrefs = set()
-                for _string, attrs in strings:
-                    for tag_attrs in attrs.values():
-                        if "href" in tag_attrs:
-                            hrefs.add(tag_attrs["href"])
-
-                field_segments = (
-                    [TemplateSegmentValue("", "html", template, len(strings))]
-                    + [
-                        StringSegmentValue("", string, attrs=attrs)
-                        for string, attrs in strings
-                    ]
-                    + [
-                        OverridableSegmentValue(quote_path_component(href), href)
-                        for href in sorted(hrefs)
-                    ]
-                )
-
-                segments.extend(segment.wrap(field.name) for segment in field_segments)
+                segments.append(RichTextSegmentValue(field.name, value))
 
             if extract_overridables:
                 pass  # TODO: Extract images and links

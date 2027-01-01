@@ -44,16 +44,17 @@ from tests.testapp.models import (
     TestSnippet,
     TestSnippetOrderable,
 )
+from tests.utils import create_translation
 from wagtail_localize.machine_translators.dummy import translate_html
 from wagtail_localize.models import (
     OverridableSegment,
     SegmentOverride,
-    String,
-    StringTranslation,
     Translation,
     TranslationContext,
     TranslationLog,
     TranslationSource,
+    TranslationUnit,
+    UnitTranslation,
 )
 from wagtail_localize.strings import StringValue
 from wagtail_localize.views.edit_translation import (
@@ -354,32 +355,15 @@ class TestGetEditTranslationView(EditTranslationTestData, TestCase):
                 ("test_emailfield", "email@example.com"),
                 ("test_slugfield", "a-slug-field"),
                 ("test_urlfield", "https://www.example.com"),
-                ("test_richtextfield", "This is a heading"),
-                (
-                    "test_richtextfield",
-                    "This is a paragraph. &lt;foo&gt; <b>Bold text</b>",
-                ),
-                ("test_richtextfield", '<a id="a1">This is a link</a>.'),
-                ("test_richtextfield", "Special characters: '\"!? セキレイ"),
+                # A rich text field or block is a single unit, with its links
+                ("test_richtextfield", RICH_TEXT_DATA),
                 (f"test_streamfield.{STREAM_TEXT_BLOCK_ID}", "This is a text block"),
                 (
                     f"test_streamfield.{STREAM_STRUCT_BLOCK_ID}.field_a",
                     "This is a struct",
                 ),
                 (f"test_streamfield.{STREAM_STRUCT_BLOCK_ID}.field_b", "block"),
-                (f"test_streamfield.{STREAM_RICH_TEXT_BLOCK_ID}", "This is a heading"),
-                (
-                    f"test_streamfield.{STREAM_RICH_TEXT_BLOCK_ID}",
-                    "This is a paragraph. &lt;foo&gt; <b>Bold text</b>",
-                ),
-                (
-                    f"test_streamfield.{STREAM_RICH_TEXT_BLOCK_ID}",
-                    '<a id="a1">This is a link</a>.',
-                ),
-                (
-                    f"test_streamfield.{STREAM_RICH_TEXT_BLOCK_ID}",
-                    "Special characters: '\"!? セキレイ",
-                ),
+                (f"test_streamfield.{STREAM_RICH_TEXT_BLOCK_ID}", RICH_TEXT_DATA),
             ],
         )
         self.assertEqual(
@@ -388,17 +372,12 @@ class TestGetEditTranslationView(EditTranslationTestData, TestCase):
                 for segment in props["segments"]
                 if segment["type"] == "synchronised_value"
             ],
-            [
-                ("test_richtextfield.'http://example.com'", "http://example.com"),
-                (
-                    f"test_streamfield.{STREAM_RICH_TEXT_BLOCK_ID}.'http://example.com'",
-                    "http://example.com",
-                ),
-                ("test_synchronized_emailfield", "email@example.com"),
-            ],
+            # The links of rich text are translated inside it, not overridden
+            [("test_synchronized_emailfield", "email@example.com")],
         )
 
         # Test locations
+        segments = {segment["contentPath"]: segment for segment in props["segments"]}
         self.assertEqual(
             props["segments"][0]["location"],
             {
@@ -412,7 +391,7 @@ class TestGetEditTranslationView(EditTranslationTestData, TestCase):
             },
         )
         self.assertEqual(
-            props["segments"][7]["location"],
+            segments["test_richtextfield"]["location"],
             {
                 "tab": "content",
                 "field": "Test richtextfield",
@@ -424,7 +403,7 @@ class TestGetEditTranslationView(EditTranslationTestData, TestCase):
             },
         )
         self.assertEqual(
-            props["segments"][10]["location"],
+            segments[f"test_streamfield.{STREAM_TEXT_BLOCK_ID}"]["location"],
             {
                 "tab": "content",
                 "field": "Text block",
@@ -436,7 +415,7 @@ class TestGetEditTranslationView(EditTranslationTestData, TestCase):
             },
         )
         self.assertEqual(
-            props["segments"][11]["location"],
+            segments[f"test_streamfield.{STREAM_STRUCT_BLOCK_ID}.field_a"]["location"],
             {
                 "tab": "content",
                 "field": "Test structblock",
@@ -448,7 +427,7 @@ class TestGetEditTranslationView(EditTranslationTestData, TestCase):
             },
         )
         self.assertEqual(
-            props["segments"][14]["location"],
+            segments[f"test_streamfield.{STREAM_RICH_TEXT_BLOCK_ID}"]["location"],
             {
                 "tab": "content",
                 "field": "Test richtextblock",
@@ -462,50 +441,8 @@ class TestGetEditTranslationView(EditTranslationTestData, TestCase):
 
         # TODO: Example that uses fieldHelpText
 
-        # Check synchronised value
-        synchronised_value_segment = props["segments"][9]
-        self.assertEqual(synchronised_value_segment["type"], "synchronised_value")
-        self.assertEqual(
-            synchronised_value_segment["contentPath"],
-            "test_richtextfield.'http://example.com'",
-        )
-        self.assertEqual(
-            synchronised_value_segment["location"],
-            {
-                "blockId": None,
-                "field": "Test richtextfield",
-                "fieldHelpText": "",
-                "order": 6,
-                "subField": None,
-                "tab": "content",
-                "widget": {"type": "text"},
-            },
-        )
-        self.assertEqual(synchronised_value_segment["value"], "http://example.com")
-
-        # Check synchronised value extracted from rich text block
-        synchronised_value_segment = props["segments"][17]
-        self.assertEqual(synchronised_value_segment["type"], "synchronised_value")
-        self.assertEqual(
-            synchronised_value_segment["contentPath"],
-            f"test_streamfield.{STREAM_RICH_TEXT_BLOCK_ID}.'http://example.com'",
-        )
-        self.assertEqual(
-            synchronised_value_segment["location"],
-            {
-                "blockId": str(STREAM_RICH_TEXT_BLOCK_ID),
-                "field": "Test richtextblock",
-                "fieldHelpText": "",
-                "order": 7,
-                "subField": None,
-                "tab": "content",
-                "widget": {"type": "text"},
-            },
-        )
-        self.assertEqual(synchronised_value_segment["value"], "http://example.com")
-
         # Check related object
-        related_object_segment = props["segments"][18]
+        related_object_segment = segments["test_snippet"]
         self.assertEqual(related_object_segment["type"], "related_object")
         self.assertEqual(related_object_segment["contentPath"], "test_snippet")
         self.assertEqual(
@@ -1233,7 +1170,11 @@ class TestGetEditTranslationView(EditTranslationTestData, TestCase):
         props = json.loads(response.context["props"])
 
         # Check related object
-        related_object_segment = props["segments"][18]
+        related_object_segment = next(
+            segment
+            for segment in props["segments"]
+            if segment["contentPath"] == "test_snippet"
+        )
         self.assertEqual(related_object_segment["type"], "related_object")
         self.assertEqual(related_object_segment["contentPath"], "test_snippet")
         self.assertEqual(
@@ -1321,11 +1262,6 @@ class TestGetEditTranslationView(EditTranslationTestData, TestCase):
                 if segment["type"] == "synchronised_value"
             ],
             [
-                (
-                    "test_richtextfield.'http://example.com'",
-                    {"type": "text"},
-                    "http://example.com",
-                ),
                 (
                     f"test_streamfield.{url_block_id}",
                     {"type": "text"},
@@ -1789,6 +1725,14 @@ class TestGetEditTranslationView(EditTranslationTestData, TestCase):
 
         # First sync creates the FR tree.
         snippet_translation.save_target()
+        # An existing translation is only published again once it's complete
+        for segment in snippet_source.translationunit_set.filter(active=True):
+            UnitTranslation.objects.create(
+                unit=segment,
+                locale=self.fr_locale,
+                translated_from=segment.source_text,
+                data=segment.source_text,
+            )
         # Second sync re-copies the already-existing FR tree.
         snippet_translation.save_target()
 
@@ -1842,28 +1786,41 @@ class TestGetEditTranslationView(EditTranslationTestData, TestCase):
 
 @freeze_time("2020-08-21")
 class TestPublishTranslation(EditTranslationTestData, APITestCase):
+    def translate_remaining_segments(self):
+        # Translations are only published when nothing is missing
+        for segment in self.page_source.translationunit_set.filter(active=True).exclude(
+            translations__locale=self.fr_locale
+        ):
+            UnitTranslation.objects.create(
+                unit=segment,
+                locale=self.fr_locale,
+                data=segment.source_text,
+                translated_from=segment.source_text,
+                translation_type=UnitTranslation.TRANSLATION_TYPE_MANUAL,
+            )
+
     def test_publish_page_translation(self):
-        StringTranslation.objects.create(
-            translation_of=String.objects.get(data="A char field"),
+        create_translation(
+            translation_of="A char field",
             context=TranslationContext.objects.get(path="test_charfield"),
             locale=self.fr_locale,
             data="Un champ de caractères",
-            translation_type=StringTranslation.TRANSLATION_TYPE_MANUAL,
+            translation_type=UnitTranslation.TRANSLATION_TYPE_MANUAL,
         )
 
         # Fill all the remaining fields so that we don't get a warning message
-        string_segments = self.page_translation.source.stringsegment_set.all().order_by(
-            "order"
+        string_segments = (
+            self.page_translation.source.translationunit_set.all().order_by("order")
         )
         for segment in string_segments.annotate_translation(self.fr_locale).filter(
             translation__isnull=True
         ):
-            StringTranslation.objects.create(
-                translation_of=segment.string,
-                context=segment.context,
+            UnitTranslation.objects.create(
+                unit=segment,
                 locale=self.fr_locale,
-                data=segment.string.data,
-                translation_type=StringTranslation.TRANSLATION_TYPE_MANUAL,
+                data=segment.source_text,
+                translated_from=segment.source_text,
+                translation_type=UnitTranslation.TRANSLATION_TYPE_MANUAL,
             )
 
         response = self.client.post(
@@ -1900,12 +1857,12 @@ class TestPublishTranslation(EditTranslationTestData, APITestCase):
 
     def test_publish_page_translation_with_missing_translations(self):
         # Same as the above test except we only fill in one field. We should be given a warning but the publish should be published.
-        StringTranslation.objects.create(
-            translation_of=String.objects.get(data="A char field"),
+        create_translation(
+            translation_of="A char field",
             context=TranslationContext.objects.get(path="test_charfield"),
             locale=self.fr_locale,
             data="Un champ de caractères",
-            translation_type=StringTranslation.TRANSLATION_TYPE_MANUAL,
+            translation_type=UnitTranslation.TRANSLATION_TYPE_MANUAL,
         )
 
         response = self.client.post(
@@ -1941,8 +1898,8 @@ class TestPublishTranslation(EditTranslationTestData, APITestCase):
         self.assertEqual(log.revision, latest_revision)
 
     def test_publish_page_translation_with_new_field_error(self):
-        translation = StringTranslation.objects.create(
-            translation_of=String.objects.get(data="A char field"),
+        translation = create_translation(
+            translation_of="A char field",
             context=TranslationContext.objects.get(path="test_charfield"),
             locale=self.fr_locale,
             data=(
@@ -1950,8 +1907,9 @@ class TestPublishTranslation(EditTranslationTestData, APITestCase):
                 "This value is way too long for a char field so it should fail to publish and add an error to the translation. "
                 "This value is way too long for a char field so it should fail to publish and add an error to the translation."
             ),
-            translation_type=StringTranslation.TRANSLATION_TYPE_MANUAL,
+            translation_type=UnitTranslation.TRANSLATION_TYPE_MANUAL,
         )
+        self.translate_remaining_segments()
 
         response = self.client.post(
             reverse("wagtailadmin_pages:edit", args=[self.fr_page.id]),
@@ -1989,10 +1947,10 @@ class TestPublishTranslation(EditTranslationTestData, APITestCase):
         self.assertFalse(TranslationLog.objects.exists())
 
     def test_publish_page_translation_with_known_field_error(self):
-        # Same as previous test, except the error is already known at the point of publishing the page. So the page is published
-        # but the invalid field is ignored.
-        StringTranslation.objects.create(
-            translation_of=String.objects.get(data="A char field"),
+        # Same as previous test, except the error is already known at the point of publishing the page.
+        # A translation with an error stops the page from being published.
+        create_translation(
+            translation_of="A char field",
             context=TranslationContext.objects.get(path="test_charfield"),
             locale=self.fr_locale,
             data=(
@@ -2000,7 +1958,7 @@ class TestPublishTranslation(EditTranslationTestData, APITestCase):
                 "This value is way too long for a char field so it should fail to publish and add an error to the translation. "
                 "This value is way too long for a char field so it should fail to publish and add an error to the translation."
             ),
-            translation_type=StringTranslation.TRANSLATION_TYPE_MANUAL,
+            translation_type=UnitTranslation.TRANSLATION_TYPE_MANUAL,
             has_error=True,
             field_error="Ensure this value has at most 255 characters (it has 329).",
         )
@@ -2039,6 +1997,7 @@ class TestPublishTranslation(EditTranslationTestData, APITestCase):
         # Set the email address override to something invalid
         self.segment_override.data_json = '"Definitely not an email address"'
         self.segment_override.save()
+        self.translate_remaining_segments()
 
         response = self.client.post(
             reverse("wagtailadmin_pages:edit", args=[self.fr_page.id]),
@@ -2090,8 +2049,8 @@ class TestPublishTranslation(EditTranslationTestData, APITestCase):
         assert_permission_denied(self, response)
 
     def test_publish_snippet_translation(self):
-        StringTranslation.objects.create(
-            translation_of=String.objects.get(data="Test snippet"),
+        create_translation(
+            translation_of="Test snippet",
             context=TranslationContext.objects.get(path="field"),
             locale=self.fr_locale,
             data="Extrait de test",
@@ -2161,12 +2120,12 @@ class TestPublishTranslation(EditTranslationTestData, APITestCase):
 
 class TestPreviewTranslationView(EditTranslationTestData, TestCase):
     def test_preview_translation(self):
-        StringTranslation.objects.create(
-            translation_of=String.objects.get(data="A char field"),
+        create_translation(
+            translation_of="A char field",
             context=TranslationContext.objects.get(path="test_charfield"),
             locale=self.fr_locale,
             data="Un champ de caractères",
-            translation_type=StringTranslation.TRANSLATION_TYPE_MANUAL,
+            translation_type=UnitTranslation.TRANSLATION_TYPE_MANUAL,
         )
 
         response = self.client.get(
@@ -2343,8 +2302,10 @@ class TestRestartTranslationButton(EditTranslationTestData, TestCase):
 @freeze_time("2020-08-21")
 class TestEditStringTranslationAPIView(EditTranslationTestData, APITestCase):
     def test_create_string_translation(self):
-        string = String.objects.get(data="A char field")
-        string_segment = string.segments.get()
+        string = "A char field"
+        string_segment = TranslationUnit.objects.filter(active=True).get(
+            source_text=string
+        )
 
         response = self.client.put(
             reverse(
@@ -2361,7 +2322,6 @@ class TestEditStringTranslationAPIView(EditTranslationTestData, APITestCase):
         self.assertEqual(
             response.json(),
             {
-                "string_id": string.id,
                 "segment_id": string_segment.id,
                 "data": "Un champ de caractères",
                 "error": None,
@@ -2373,26 +2333,27 @@ class TestEditStringTranslationAPIView(EditTranslationTestData, APITestCase):
             },
         )
 
-        translation = StringTranslation.objects.get()
-        self.assertEqual(translation.translation_of, string)
-        self.assertEqual(translation.context, string_segment.context)
+        translation = UnitTranslation.objects.get()
+        self.assertEqual(translation.unit, string_segment)
         self.assertEqual(
-            translation.translation_type, StringTranslation.TRANSLATION_TYPE_MANUAL
+            translation.translation_type, UnitTranslation.TRANSLATION_TYPE_MANUAL
         )
         self.assertEqual(translation.tool_name, "")
         self.assertEqual(translation.last_translated_by, self.user)
 
     def test_update_string_translation(self):
-        StringTranslation.objects.create(
-            translation_of=String.objects.get(data="A char field"),
+        create_translation(
+            translation_of="A char field",
             context=TranslationContext.objects.get(path="test_charfield"),
             locale=self.fr_locale,
             data="Not translated!",
-            translation_type=StringTranslation.TRANSLATION_TYPE_MACHINE,
+            translation_type=UnitTranslation.TRANSLATION_TYPE_MACHINE,
         )
 
-        string = String.objects.get(data="A char field")
-        string_segment = string.segments.get()
+        string = "A char field"
+        string_segment = TranslationUnit.objects.filter(active=True).get(
+            source_text=string
+        )
 
         response = self.client.put(
             reverse(
@@ -2409,7 +2370,6 @@ class TestEditStringTranslationAPIView(EditTranslationTestData, APITestCase):
         self.assertEqual(
             response.json(),
             {
-                "string_id": string.id,
                 "segment_id": string_segment.id,
                 "data": "Un champ de caractères",
                 "error": None,
@@ -2421,26 +2381,27 @@ class TestEditStringTranslationAPIView(EditTranslationTestData, APITestCase):
             },
         )
 
-        translation = StringTranslation.objects.get()
-        self.assertEqual(translation.translation_of, string)
-        self.assertEqual(translation.context, string_segment.context)
+        translation = UnitTranslation.objects.get()
+        self.assertEqual(translation.unit, string_segment)
         self.assertEqual(
-            translation.translation_type, StringTranslation.TRANSLATION_TYPE_MANUAL
+            translation.translation_type, UnitTranslation.TRANSLATION_TYPE_MANUAL
         )
         self.assertEqual(translation.tool_name, "")
         self.assertEqual(translation.last_translated_by, self.user)
 
     def test_update_string_translation_with_bad_html(self):
-        StringTranslation.objects.create(
-            translation_of=String.objects.get(data="A char field"),
+        create_translation(
+            translation_of="A char field",
             context=TranslationContext.objects.get(path="test_charfield"),
             locale=self.fr_locale,
             data="Not translated!",
-            translation_type=StringTranslation.TRANSLATION_TYPE_MACHINE,
+            translation_type=UnitTranslation.TRANSLATION_TYPE_MACHINE,
         )
 
-        string = String.objects.get(data="A char field")
-        string_segment = string.segments.get()
+        string = "A char field"
+        string_segment = TranslationUnit.objects.filter(active=True).get(
+            source_text=string
+        )
 
         response = self.client.put(
             reverse(
@@ -2457,7 +2418,6 @@ class TestEditStringTranslationAPIView(EditTranslationTestData, APITestCase):
         self.assertEqual(
             response.json(),
             {
-                "string_id": string.id,
                 "segment_id": string_segment.id,
                 "data": "Un champ de caractères <script>Some nasty JS</script>",
                 "error": "<script> tag is not allowed. Strings can only contain standard HTML inline tags (such as <b>, <a>)",
@@ -2469,27 +2429,28 @@ class TestEditStringTranslationAPIView(EditTranslationTestData, APITestCase):
             },
         )
 
-        translation = StringTranslation.objects.get()
-        self.assertEqual(translation.translation_of, string)
-        self.assertEqual(translation.context, string_segment.context)
+        translation = UnitTranslation.objects.get()
+        self.assertEqual(translation.unit, string_segment)
         self.assertEqual(
-            translation.translation_type, StringTranslation.TRANSLATION_TYPE_MANUAL
+            translation.translation_type, UnitTranslation.TRANSLATION_TYPE_MANUAL
         )
         self.assertEqual(translation.tool_name, "")
         self.assertEqual(translation.last_translated_by, self.user)
         self.assertTrue(translation.has_error)
 
     def test_update_string_translation_with_unkown_links(self):
-        StringTranslation.objects.create(
-            translation_of=String.objects.get(data="A char field"),
+        create_translation(
+            translation_of="A char field",
             context=TranslationContext.objects.get(path="test_charfield"),
             locale=self.fr_locale,
             data="Not translated!",
-            translation_type=StringTranslation.TRANSLATION_TYPE_MACHINE,
+            translation_type=UnitTranslation.TRANSLATION_TYPE_MACHINE,
         )
 
-        string = String.objects.get(data="A char field")
-        string_segment = string.segments.get()
+        string = "A char field"
+        string_segment = TranslationUnit.objects.filter(active=True).get(
+            source_text=string
+        )
 
         response = self.client.put(
             reverse(
@@ -2506,7 +2467,6 @@ class TestEditStringTranslationAPIView(EditTranslationTestData, APITestCase):
         self.assertEqual(
             response.json(),
             {
-                "string_id": string.id,
                 "segment_id": string_segment.id,
                 "data": 'Tiens, <a id="a42">un nouveau lien</a>',
                 "error": "Unrecognised id found in an <a> tag: a42",
@@ -2518,27 +2478,28 @@ class TestEditStringTranslationAPIView(EditTranslationTestData, APITestCase):
             },
         )
 
-        translation = StringTranslation.objects.get()
-        self.assertEqual(translation.translation_of, string)
-        self.assertEqual(translation.context, string_segment.context)
+        translation = UnitTranslation.objects.get()
+        self.assertEqual(translation.unit, string_segment)
         self.assertEqual(
-            translation.translation_type, StringTranslation.TRANSLATION_TYPE_MANUAL
+            translation.translation_type, UnitTranslation.TRANSLATION_TYPE_MANUAL
         )
         self.assertEqual(translation.tool_name, "")
         self.assertEqual(translation.last_translated_by, self.user)
         self.assertTrue(translation.has_error)
 
     def test_delete_string_translation(self):
-        StringTranslation.objects.create(
-            translation_of=String.objects.get(data="A char field"),
+        create_translation(
+            translation_of="A char field",
             context=TranslationContext.objects.get(path="test_charfield"),
             locale=self.fr_locale,
             data="Not translated!",
-            translation_type=StringTranslation.TRANSLATION_TYPE_MACHINE,
+            translation_type=UnitTranslation.TRANSLATION_TYPE_MACHINE,
         )
 
-        string = String.objects.get(data="A char field")
-        string_segment = string.segments.get()
+        string = "A char field"
+        string_segment = TranslationUnit.objects.filter(active=True).get(
+            source_text=string
+        )
 
         response = self.client.delete(
             reverse(
@@ -2553,7 +2514,6 @@ class TestEditStringTranslationAPIView(EditTranslationTestData, APITestCase):
         self.assertEqual(
             response.json(),
             {
-                "string_id": string.id,
                 "segment_id": string_segment.id,
                 "data": "Not translated!",
                 "error": None,
@@ -2562,11 +2522,13 @@ class TestEditStringTranslationAPIView(EditTranslationTestData, APITestCase):
             },
         )
 
-        self.assertFalse(StringTranslation.objects.exists())
+        self.assertFalse(UnitTranslation.objects.exists())
 
     def test_delete_non_existent_string_translation(self):
-        string = String.objects.get(data="A char field")
-        string_segment = string.segments.get()
+        string = "A char field"
+        string_segment = TranslationUnit.objects.filter(active=True).get(
+            source_text=string
+        )
 
         response = self.client.delete(
             reverse(
@@ -2579,8 +2541,10 @@ class TestEditStringTranslationAPIView(EditTranslationTestData, APITestCase):
         self.assertEqual(response.status_code, 404)
 
     def test_cant_edit_translation_without_page_perms(self):
-        string = String.objects.get(data="A char field")
-        string_segment = string.segments.get()
+        string = "A char field"
+        string_segment = TranslationUnit.objects.filter(active=True).get(
+            source_text=string
+        )
 
         self.moderators_group.page_permissions.all().delete()
 
@@ -2597,8 +2561,10 @@ class TestEditStringTranslationAPIView(EditTranslationTestData, APITestCase):
         self.assertEqual(response.status_code, 403)
 
     def test_cant_edit_translation_without_snippet_perms(self):
-        string = String.objects.get(data="Test snippet")
-        string_segment = string.segments.get()
+        string = "Test snippet"
+        string_segment = TranslationUnit.objects.filter(active=True).get(
+            source_text=string
+        )
 
         self.moderators_group.permissions.filter(
             content_type=ContentType.objects.get_for_model(TestSnippet)
@@ -2846,22 +2812,8 @@ class TestDownloadPOFileView(EditTranslationTestData, TestCase):
             response,
             'msgctxt "test_urlfield"\nmsgid "https://www.example.com"\nmsgstr ""',
         )
-        self.assertContains(
-            response,
-            'msgctxt "test_richtextfield"\nmsgid "This is a heading"\nmsgstr ""',
-        )
-        self.assertContains(
-            response,
-            'msgctxt "test_richtextfield"\nmsgid "This is a paragraph. &lt;foo&gt; <b>Bold text</b>"\nmsgstr ""',
-        )
-        self.assertContains(
-            response,
-            'msgctxt "test_richtextfield"\nmsgid "<a id=\\"a1\\">This is a link</a>."\nmsgstr ""',
-        )
-        self.assertContains(
-            response,
-            'msgctxt "test_richtextfield"\nmsgid "Special characters: \'\\"!? セキレイ"\nmsgstr ""',
-        )
+        # Rich text isn't exported to PO files
+        self.assertNotContains(response, 'msgctxt "test_richtextfield"')
         self.assertContains(
             response,
             f'msgctxt "test_streamfield.{STREAM_TEXT_BLOCK_ID}"\nmsgid "This is a text block"\nmsgstr ""',
@@ -2883,9 +2835,9 @@ class TestDownloadPOFileView(EditTranslationTestData, TestCase):
         )
 
     def test_includes_existing_translations(self):
-        string = String.objects.get(data="Test snippet")
+        string = "Test snippet"
         context = TranslationContext.objects.get(path="field")
-        StringTranslation.objects.create(
+        create_translation(
             translation_of=string,
             context=context,
             locale=self.fr_locale,
@@ -2902,16 +2854,13 @@ class TestDownloadPOFileView(EditTranslationTestData, TestCase):
         )
 
     def test_includes_obsolete_translations(self):
-        string = String.objects.create(
-            locale=Locale.objects.get(language_code="en"),
-            data="A string that is no longer used on the snippet",
-        )
-        context = TranslationContext.objects.get(path="field")
-        StringTranslation.objects.create(
-            translation_of=string,
-            context=context,
+        # Made before the field's text changed
+        create_translation(
+            translation_of="Test snippet",
+            context=TranslationContext.objects.get(path="field"),
             locale=self.fr_locale,
             data="Une chaîne qui n'est plus utilisée sur l'extrait",
+            translated_from="A string that is no longer used on the snippet",
         )
 
         response = self.client.get(
@@ -2997,44 +2946,21 @@ class TestUploadPOFileView(EditTranslationTestData, TestCase):
             response, reverse("wagtailadmin_pages:edit", args=[self.fr_page.id])
         )
 
-        translation_1 = StringTranslation.objects.get(
-            translation_of__data="A char field",
-            context__path="test_charfield",
+        translation_1 = UnitTranslation.objects.get(
+            unit__source_text="A char field",
+            unit__context__path="test_charfield",
             locale=self.fr_locale,
         )
 
         self.assertEqual(translation_1.data, "Un champ de caractères")
         self.assertEqual(
-            translation_1.translation_type, StringTranslation.TRANSLATION_TYPE_MANUAL
+            translation_1.translation_type, UnitTranslation.TRANSLATION_TYPE_MANUAL
         )
         self.assertEqual(translation_1.tool_name, "PO File")
         self.assertEqual(translation_1.last_translated_by, self.user)
 
-        translation_2 = StringTranslation.objects.get(
-            translation_of__data='<a id="a1">This is a link</a>.',
-            context__path="test_richtextfield",
-            locale=self.fr_locale,
-        )
-
-        self.assertEqual(translation_2.data, '<a id="a1">Ceci est un lien</a>.')
-        self.assertEqual(
-            translation_2.translation_type, StringTranslation.TRANSLATION_TYPE_MANUAL
-        )
-        self.assertEqual(translation_2.tool_name, "PO File")
-        self.assertEqual(translation_2.last_translated_by, self.user)
-
-        translation_3 = StringTranslation.objects.get(
-            translation_of__data="Special characters: '\"!? セキレイ",
-            context__path="test_richtextfield",
-            locale=self.fr_locale,
-        )
-
-        self.assertEqual(translation_3.data, "Caractères spéciaux: '\"!? セキレイ")
-        self.assertEqual(
-            translation_3.translation_type, StringTranslation.TRANSLATION_TYPE_MANUAL
-        )
-        self.assertEqual(translation_3.tool_name, "PO File")
-        self.assertEqual(translation_3.last_translated_by, self.user)
+        # Rich text isn't imported from PO files
+        self.assertFalse(UnitTranslation.objects.filter(unit__rich=True).exists())
 
     def test_upload_pofile_snippet(self):
         po = polib.POFile(wrapwidth=200)
@@ -3078,15 +3004,15 @@ class TestUploadPOFileView(EditTranslationTestData, TestCase):
             ),
         )
 
-        translation = StringTranslation.objects.get(
-            translation_of__data="Test snippet",
-            context__path="field",
+        translation = UnitTranslation.objects.get(
+            unit__source_text="Test snippet",
+            unit__context__path="field",
             locale=self.fr_locale,
         )
 
         self.assertEqual(translation.data, "Extrait de test")
         self.assertEqual(
-            translation.translation_type, StringTranslation.TRANSLATION_TYPE_MANUAL
+            translation.translation_type, UnitTranslation.TRANSLATION_TYPE_MANUAL
         )
         self.assertEqual(translation.tool_name, "PO File")
         self.assertEqual(translation.last_translated_by, self.user)
@@ -3094,8 +3020,8 @@ class TestUploadPOFileView(EditTranslationTestData, TestCase):
     def test_upload_pofile_page_without_strings(self):
         # You can leave strings out, this shouldn't affect existing translations
 
-        StringTranslation.objects.create(
-            translation_of=String.objects.get(data="A char field"),
+        create_translation(
+            translation_of="A char field",
             context=TranslationContext.objects.get(path="test_charfield"),
             locale=self.fr_locale,
             data="Un champ de caractères",
@@ -3126,9 +3052,9 @@ class TestUploadPOFileView(EditTranslationTestData, TestCase):
         )
 
         # Existing translation should be uneffected
-        translation = StringTranslation.objects.get(
-            translation_of__data="A char field",
-            context__path="test_charfield",
+        translation = UnitTranslation.objects.get(
+            unit__source_text="A char field",
+            unit__context__path="test_charfield",
             locale=self.fr_locale,
         )
 
@@ -3214,7 +3140,7 @@ class TestUploadPOFileView(EditTranslationTestData, TestCase):
         )
 
         # Neither string should be imported
-        self.assertFalse(StringTranslation.objects.exists())
+        self.assertFalse(UnitTranslation.objects.exists())
 
     def test_upload_pofile_snippet_invalid_file(self):
         response = self.client.post(
@@ -3250,7 +3176,7 @@ class TestUploadPOFileView(EditTranslationTestData, TestCase):
         )
 
         # Nothing should be imported
-        self.assertFalse(StringTranslation.objects.exists())
+        self.assertFalse(UnitTranslation.objects.exists())
 
     def test_upload_pofile_snippet_filename_instead_of_file(self):
         # POLib checks if the string passed to it is a file before parsing.So always pass
@@ -3314,7 +3240,7 @@ class TestUploadPOFileView(EditTranslationTestData, TestCase):
             )
 
             # Nothing should be imported
-            self.assertFalse(StringTranslation.objects.exists())
+            self.assertFalse(UnitTranslation.objects.exists())
 
     def test_upload_pofile_snippet_against_wrong_translationid(self):
         po = polib.POFile(wrapwidth=200)
@@ -3367,7 +3293,7 @@ class TestUploadPOFileView(EditTranslationTestData, TestCase):
         )
 
         # Nothing should be imported
-        self.assertFalse(StringTranslation.objects.exists())
+        self.assertFalse(UnitTranslation.objects.exists())
 
     def test_cant_upload_pofile_without_page_perms(self):
         self.moderators_group.page_permissions.all().delete()
@@ -3442,44 +3368,21 @@ class TestMachineTranslateView(EditTranslationTestData, TestCase):
             response, reverse("wagtailadmin_pages:edit", args=[self.fr_page.id])
         )
 
-        translation_1 = StringTranslation.objects.get(
-            translation_of__data="A char field",
-            context__path="test_charfield",
+        translation_1 = UnitTranslation.objects.get(
+            unit__source_text="A char field",
+            unit__context__path="test_charfield",
             locale=self.fr_locale,
         )
 
         self.assertEqual(translation_1.data, "field char A")
         self.assertEqual(
-            translation_1.translation_type, StringTranslation.TRANSLATION_TYPE_MACHINE
+            translation_1.translation_type, UnitTranslation.TRANSLATION_TYPE_MACHINE
         )
         self.assertEqual(translation_1.tool_name, "Dummy translator")
         self.assertEqual(translation_1.last_translated_by, self.user)
 
-        translation_2 = StringTranslation.objects.get(
-            translation_of__data='<a id="a1">This is a link</a>.',
-            context__path="test_richtextfield",
-            locale=self.fr_locale,
-        )
-
-        self.assertEqual(translation_2.data, '.<a id="a1">link a is This</a>')
-        self.assertEqual(
-            translation_2.translation_type, StringTranslation.TRANSLATION_TYPE_MACHINE
-        )
-        self.assertEqual(translation_2.tool_name, "Dummy translator")
-        self.assertEqual(translation_2.last_translated_by, self.user)
-
-        translation_3 = StringTranslation.objects.get(
-            translation_of__data="Special characters: '\"!? セキレイ",
-            context__path="test_richtextfield",
-            locale=self.fr_locale,
-        )
-
-        self.assertEqual(translation_3.data, "セキレイ '\"!? characters: Special")
-        self.assertEqual(
-            translation_3.translation_type, StringTranslation.TRANSLATION_TYPE_MACHINE
-        )
-        self.assertEqual(translation_3.tool_name, "Dummy translator")
-        self.assertEqual(translation_3.last_translated_by, self.user)
+        # Rich text isn't machine translated
+        self.assertFalse(UnitTranslation.objects.filter(unit__rich=True).exists())
 
     @patch(
         "wagtail_localize.machine_translators.dummy.DummyTranslator.translate",
@@ -3499,39 +3402,18 @@ class TestMachineTranslateView(EditTranslationTestData, TestCase):
             response, reverse("wagtailadmin_pages:edit", args=[self.fr_page.id])
         )
 
-        translation_1 = StringTranslation.objects.get(
-            translation_of__data="A char field",
-            context__path="test_charfield",
+        translation_1 = UnitTranslation.objects.get(
+            unit__source_text="A char field",
+            unit__context__path="test_charfield",
             locale=self.fr_locale,
         )
 
         self.assertEqual(translation_1.data, "field char A")
         self.assertEqual(
-            translation_1.translation_type, StringTranslation.TRANSLATION_TYPE_MACHINE
+            translation_1.translation_type, UnitTranslation.TRANSLATION_TYPE_MACHINE
         )
         self.assertEqual(translation_1.tool_name, "Dummy translator")
         self.assertEqual(translation_1.last_translated_by, self.user)
-
-        translation_2 = StringTranslation.objects.get(
-            translation_of__data='<a id="a1">This is a link</a>.',
-            context__path="test_richtextfield",
-            locale=self.fr_locale,
-        )
-
-        self.assertEqual(translation_2.data, '.<a id="a1">link a is This</a>')
-        self.assertEqual(
-            translation_2.translation_type, StringTranslation.TRANSLATION_TYPE_MACHINE
-        )
-        self.assertEqual(translation_2.tool_name, "Dummy translator")
-        self.assertEqual(translation_2.last_translated_by, self.user)
-
-        translation_3 = StringTranslation.objects.filter(
-            translation_of__data="Special characters: '\"!? セキレイ",
-            context__path="test_richtextfield",
-            locale=self.fr_locale,
-        ).first()
-
-        self.assertIsNone(translation_3)
 
     @patch(
         "wagtail_localize.machine_translators.dummy.translate_html",
@@ -3551,39 +3433,18 @@ class TestMachineTranslateView(EditTranslationTestData, TestCase):
             response, reverse("wagtailadmin_pages:edit", args=[self.fr_page.id])
         )
 
-        translation_1 = StringTranslation.objects.get(
-            translation_of__data="A char field",
-            context__path="test_charfield",
+        translation_1 = UnitTranslation.objects.get(
+            unit__source_text="A char field",
+            unit__context__path="test_charfield",
             locale=self.fr_locale,
         )
 
         self.assertEqual(translation_1.data, "field char A")
         self.assertEqual(
-            translation_1.translation_type, StringTranslation.TRANSLATION_TYPE_MACHINE
+            translation_1.translation_type, UnitTranslation.TRANSLATION_TYPE_MACHINE
         )
         self.assertEqual(translation_1.tool_name, "Dummy translator")
         self.assertEqual(translation_1.last_translated_by, self.user)
-
-        translation_2 = StringTranslation.objects.get(
-            translation_of__data='<a id="a1">This is a link</a>.',
-            context__path="test_richtextfield",
-            locale=self.fr_locale,
-        )
-
-        self.assertEqual(translation_2.data, '.<a id="a1">link a is This</a>')
-        self.assertEqual(
-            translation_2.translation_type, StringTranslation.TRANSLATION_TYPE_MACHINE
-        )
-        self.assertEqual(translation_2.tool_name, "Dummy translator")
-        self.assertEqual(translation_2.last_translated_by, self.user)
-
-        translation_3 = StringTranslation.objects.filter(
-            translation_of__data="Special characters: '\"!? セキレイ",
-            context__path="test_richtextfield",
-            locale=self.fr_locale,
-        ).first()
-
-        self.assertIsNone(translation_3)
 
     def test_machine_translate_snippet(self):
         response = self.client.post(
@@ -3606,15 +3467,15 @@ class TestMachineTranslateView(EditTranslationTestData, TestCase):
             ),
         )
 
-        translation = StringTranslation.objects.get(
-            translation_of__data="Test snippet",
-            context__path="field",
+        translation = UnitTranslation.objects.get(
+            unit__source_text="Test snippet",
+            unit__context__path="field",
             locale=self.fr_locale,
         )
 
         self.assertEqual(translation.data, "snippet Test")
         self.assertEqual(
-            translation.translation_type, StringTranslation.TRANSLATION_TYPE_MACHINE
+            translation.translation_type, UnitTranslation.TRANSLATION_TYPE_MACHINE
         )
         self.assertEqual(translation.tool_name, "Dummy translator")
         self.assertEqual(translation.last_translated_by, self.user)
@@ -3630,12 +3491,12 @@ class TestMachineTranslateView(EditTranslationTestData, TestCase):
         self.assertRedirects(response, reverse("wagtailadmin_home"))
 
     def test_machine_translate_page_with_existing_translation(self):
-        StringTranslation.objects.create(
-            translation_of=String.objects.get(data="A char field"),
+        create_translation(
+            translation_of="A char field",
             context=TranslationContext.objects.get(path="test_charfield"),
             locale=self.fr_locale,
             data="Un champ de caractères",
-            translation_type=StringTranslation.TRANSLATION_TYPE_MANUAL,
+            translation_type=UnitTranslation.TRANSLATION_TYPE_MANUAL,
         )
 
         response = self.client.post(
@@ -3652,52 +3513,28 @@ class TestMachineTranslateView(EditTranslationTestData, TestCase):
         )
 
         # Existing translations should remain the same
-        translation_1 = StringTranslation.objects.get(
-            translation_of__data="A char field",
-            context__path="test_charfield",
+        translation_1 = UnitTranslation.objects.get(
+            unit__source_text="A char field",
+            unit__context__path="test_charfield",
             locale=self.fr_locale,
         )
 
         self.assertEqual(translation_1.data, "Un champ de caractères")
         self.assertEqual(
-            translation_1.translation_type, StringTranslation.TRANSLATION_TYPE_MANUAL
+            translation_1.translation_type, UnitTranslation.TRANSLATION_TYPE_MANUAL
         )
         self.assertEqual(translation_1.tool_name, "")
 
-        # Additional translations should be added on
-        translation_2 = StringTranslation.objects.get(
-            translation_of__data='<a id="a1">This is a link</a>.',
-            context__path="test_richtextfield",
-            locale=self.fr_locale,
-        )
-
-        self.assertEqual(translation_2.data, '.<a id="a1">link a is This</a>')
-        self.assertEqual(
-            translation_2.translation_type, StringTranslation.TRANSLATION_TYPE_MACHINE
-        )
-        self.assertEqual(translation_2.tool_name, "Dummy translator")
-        self.assertEqual(translation_2.last_translated_by, self.user)
-
-        translation_3 = StringTranslation.objects.get(
-            translation_of__data="Special characters: '\"!? セキレイ",
-            context__path="test_richtextfield",
-            locale=self.fr_locale,
-        )
-
-        self.assertEqual(translation_3.data, "セキレイ '\"!? characters: Special")
-        self.assertEqual(
-            translation_3.translation_type, StringTranslation.TRANSLATION_TYPE_MACHINE
-        )
-        self.assertEqual(translation_3.tool_name, "Dummy translator")
-        self.assertEqual(translation_3.last_translated_by, self.user)
+        # Rich text isn't machine translated
+        self.assertFalse(UnitTranslation.objects.filter(unit__rich=True).exists())
 
     def test_machine_translate_snippet_when_already_translated(self):
-        StringTranslation.objects.create(
-            translation_of=String.objects.get(data="Test snippet"),
+        create_translation(
+            translation_of="Test snippet",
             context=TranslationContext.objects.get(path="field"),
             locale=self.fr_locale,
             data="Extrait de test",
-            translation_type=StringTranslation.TRANSLATION_TYPE_MANUAL,
+            translation_type=UnitTranslation.TRANSLATION_TYPE_MANUAL,
         )
 
         response = self.client.post(
@@ -3729,15 +3566,15 @@ class TestMachineTranslateView(EditTranslationTestData, TestCase):
             "There isn&#x27;t anything left to translate.\n\n\n\n\n",
         )
 
-        translation = StringTranslation.objects.get(
-            translation_of__data="Test snippet",
-            context__path="field",
+        translation = UnitTranslation.objects.get(
+            unit__source_text="Test snippet",
+            unit__context__path="field",
             locale=self.fr_locale,
         )
 
         self.assertEqual(translation.data, "Extrait de test")
         self.assertEqual(
-            translation.translation_type, StringTranslation.TRANSLATION_TYPE_MANUAL
+            translation.translation_type, UnitTranslation.TRANSLATION_TYPE_MANUAL
         )
         self.assertEqual(translation.tool_name, "")
 

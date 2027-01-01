@@ -18,27 +18,26 @@ from tests.testapp.models import (
     TestUUIDModel,
     TestUUIDSnippet,
 )
+from tests.utils import create_removed_unit, create_translation
 from wagtail_localize.models import (
     CannotSaveDraftError,
     NoViewRestrictionsError,
     OverridableSegment,
     RelatedObjectSegment,
     SegmentOverride,
-    String,
     StringNotUsedInContext,
-    StringTranslation,
-    TemplateSegment,
     TranslatableObject,
     Translation,
     TranslationContext,
     TranslationLog,
     TranslationSource,
+    TranslationUnit,
+    UnitTranslation,
     UnknownContext,
     UnknownString,
     get_schema_version,
 )
 from wagtail_localize.segments import RelatedObjectSegmentValue
-from wagtail_localize.strings import StringValue
 
 
 if settings.USE_CUSTOM_PAGE_MODEL:
@@ -110,22 +109,22 @@ class TestGetProgress(TestCase):
             path="test_textfield"
         )
 
-        self.test_content_string = String.objects.get(data="Test content")
-        self.more_test_content_string = String.objects.get(data="More test content")
+        self.test_content_string = "Test content"
+        self.more_test_content_string = "More test content"
 
     def test_get_progress(self):
         progress = self.translation.get_progress()
         self.assertEqual(progress, (2, 0))
 
     def test_get_progress_with_translations(self):
-        StringTranslation.objects.create(
+        create_translation(
             translation_of=self.test_content_string,
             context=self.test_charfield_context,
             locale=self.fr_locale,
             data="Contenu de test",
         )
 
-        StringTranslation.objects.create(
+        create_translation(
             translation_of=self.more_test_content_string,
             context=self.test_textfield_context,
             locale=self.fr_locale,
@@ -139,14 +138,14 @@ class TestGetProgress(TestCase):
         # Same as before but with a different locale. These shouldn't count
         de_locale = Locale.objects.create(language_code="de")
 
-        StringTranslation.objects.create(
+        create_translation(
             translation_of=self.test_content_string,
             context=self.test_charfield_context,
             locale=de_locale,
             data="Testinhalt",
         )
 
-        StringTranslation.objects.create(
+        create_translation(
             translation_of=self.more_test_content_string,
             context=self.test_textfield_context,
             locale=de_locale,
@@ -156,20 +155,23 @@ class TestGetProgress(TestCase):
         progress = self.translation.get_progress()
         self.assertEqual(progress, (2, 0))
 
-    def test_get_progress_with_translations_in_different_context(self):
-        # Same as before but swap the contexts of the translations. The translations shouldn't count
-        StringTranslation.objects.create(
+    def test_get_progress_with_translations_of_another_text(self):
+        # A translation belongs to its field, but if it was made from another
+        # text than the field's current one, it doesn't count
+        create_translation(
             translation_of=self.test_content_string,
-            context=self.test_textfield_context,
-            locale=self.fr_locale,
-            data="Contenu de test",
-        )
-
-        StringTranslation.objects.create(
-            translation_of=self.more_test_content_string,
             context=self.test_charfield_context,
             locale=self.fr_locale,
             data="Plus de contenu de test",
+            translated_from=self.more_test_content_string,
+        )
+
+        create_translation(
+            translation_of=self.more_test_content_string,
+            context=self.test_textfield_context,
+            locale=self.fr_locale,
+            data="Contenu de test",
+            translated_from=self.test_content_string,
         )
 
         progress = self.translation.get_progress()
@@ -238,8 +240,8 @@ class TestExportPO(TestCase):
         self.assertFalse(po[1].obsolete)
 
     def test_export_po_with_translation(self):
-        StringTranslation.objects.create(
-            translation_of=String.objects.get(data="This is some test content"),
+        create_translation(
+            translation_of="This is some test content",
             context=TranslationContext.objects.get(path="test_charfield"),
             locale=self.fr_locale,
             data="Contenu de test",
@@ -277,19 +279,21 @@ class TestExportPO(TestCase):
         self.assertFalse(po[1].obsolete)
 
     def test_export_po_with_obsolete_translation(self):
-        obsolete_string = String.from_value(
-            self.en_locale, StringValue("This is an obsolete string")
+        # Units of fields that are no longer in the page
+        obsolete = create_removed_unit(
+            self.source, "test_removedfield", "This is an obsolete string"
         )
-        String.from_value(
-            self.en_locale,
-            StringValue("This is an obsolete string that was never translated"),
+        create_removed_unit(
+            self.source,
+            "test_otherremovedfield",
+            "This is an obsolete string that was never translated",
         )
 
-        StringTranslation.objects.create(
-            translation_of=obsolete_string,
-            context=TranslationContext.objects.get(path="test_charfield"),
+        UnitTranslation.objects.create(
+            unit=obsolete,
             locale=self.fr_locale,
             data="Ceci est une chaîne obsolète",
+            translated_from=obsolete.source_text,
         )
 
         po = self.translation.export_po()
@@ -323,7 +327,7 @@ class TestExportPO(TestCase):
 
         # Then the obsolete string
         self.assertEqual(po[2].msgid, "This is an obsolete string")
-        self.assertEqual(po[2].msgctxt, "test_charfield")
+        self.assertEqual(po[2].msgctxt, "test_removedfield")
         self.assertEqual(po[2].msgstr, "Ceci est une chaîne obsolète")
         self.assertTrue(po[2].obsolete)
 
@@ -348,14 +352,15 @@ class TestImportPO(TestCase):
         )
 
     def test_import_po(self):
-        obsolete_string = String.from_value(
-            self.en_locale, StringValue("This is an obsolete string")
+        # A unit of a field that is no longer in the page
+        obsolete = create_removed_unit(
+            self.source, "test_removedfield", "This is an obsolete string"
         )
-        StringTranslation.objects.create(
-            translation_of=obsolete_string,
-            context=TranslationContext.objects.get(path="test_charfield"),
+        UnitTranslation.objects.create(
+            unit=obsolete,
             locale=self.fr_locale,
             data="Ceci est une chaîne obsolète",
+            translated_from=obsolete.source_text,
         )
 
         po = polib.POFile(wrapwidth=200)
@@ -377,7 +382,7 @@ class TestImportPO(TestCase):
         po.append(
             polib.POEntry(
                 msgid="This is an obsolete string",
-                msgctxt="test_charfield",
+                msgctxt="test_removedfield",
                 msgstr="C'est encore une chaîne obsolète",
                 obsolete=True,
             )
@@ -386,22 +391,21 @@ class TestImportPO(TestCase):
         warnings = self.translation.import_po(po)
         self.assertEqual(warnings, [])
 
-        translation = StringTranslation.objects.get(
-            translation_of__data="This is some test content"
+        translation = UnitTranslation.objects.get(
+            unit__source_text="This is some test content"
         )
         self.assertEqual(
-            translation.context, TranslationContext.objects.get(path="test_charfield")
+            translation.unit.context,
+            TranslationContext.objects.get(path="test_charfield"),
         )
         self.assertEqual(translation.locale, self.fr_locale)
         self.assertEqual(translation.data, "Contenu de test")
 
         # Obsolete strings still get updated
-        translation = StringTranslation.objects.get(
-            translation_of__data="This is an obsolete string"
+        translation = UnitTranslation.objects.get(
+            unit__source_text="This is an obsolete string"
         )
-        self.assertEqual(
-            translation.context, TranslationContext.objects.get(path="test_charfield")
-        )
+        self.assertEqual(translation.unit, obsolete)
         self.assertEqual(translation.locale, self.fr_locale)
         self.assertEqual(
             translation.data,
@@ -409,20 +413,21 @@ class TestImportPO(TestCase):
         )
 
     def test_import_po_deletes_translations(self):
-        StringTranslation.objects.create(
-            translation_of=String.objects.get(data="This is some test content"),
+        create_translation(
+            translation_of="This is some test content",
             context=TranslationContext.objects.get(path="test_charfield"),
             locale=self.fr_locale,
             data="Contenu de test",
         )
 
-        StringTranslation.objects.create(
-            translation_of=String.from_value(
-                self.en_locale, StringValue("This is an obsolete string")
-            ),
-            context=TranslationContext.objects.get(path="test_charfield"),
+        obsolete = create_removed_unit(
+            self.source, "test_removedfield", "This is an obsolete string"
+        )
+        UnitTranslation.objects.create(
+            unit=obsolete,
             locale=self.fr_locale,
             data="Ceci est une chaîne obsolète",
+            translated_from=obsolete.source_text,
         )
 
         # Create an empty PO file
@@ -438,7 +443,7 @@ class TestImportPO(TestCase):
         self.assertEqual(warnings, [])
 
         # Should delete both the translations
-        self.assertFalse(StringTranslation.objects.exists())
+        self.assertFalse(UnitTranslation.objects.exists())
 
     def test_import_po_with_invalid_translation_id(self):
         po = polib.POFile(wrapwidth=200)
@@ -461,11 +466,11 @@ class TestImportPO(TestCase):
         self.assertEqual(warnings, [])
 
         # Should delete both the translations
-        self.assertFalse(StringTranslation.objects.exists())
+        self.assertFalse(UnitTranslation.objects.exists())
 
     def test_import_po_with_valid_string_clears_has_error_flag(self):
-        translation = StringTranslation.objects.create(
-            translation_of=String.objects.get(data="This is some test content"),
+        translation = create_translation(
+            translation_of="This is some test content",
             context=TranslationContext.objects.get(path="test_charfield"),
             locale=self.fr_locale,
             data=(
@@ -499,18 +504,19 @@ class TestImportPO(TestCase):
 
         translation.refresh_from_db()
         self.assertEqual(
-            translation.context, TranslationContext.objects.get(path="test_charfield")
+            translation.unit.context,
+            TranslationContext.objects.get(path="test_charfield"),
         )
         self.assertEqual(translation.locale, self.fr_locale)
         self.assertEqual(translation.data, "Contenu de test")
         self.assertFalse(translation.has_error)
 
     def test_warnings(self):
-        String.from_value(
-            self.en_locale,
-            StringValue(
-                "This string exists in the database but isn't relevant to this object"
-            ),
+        # The text of a field that is no longer in the page
+        create_removed_unit(
+            self.source,
+            "test_removedfield",
+            "This string exists in the database but isn't relevant to this object",
         )
 
         po = polib.POFile(wrapwidth=200)
@@ -584,8 +590,8 @@ class TestGetStatus(TestCase):
             path="test_textfield"
         )
 
-        self.test_content_string = String.objects.get(data="Test content")
-        self.more_test_content_string = String.objects.get(data="More test content")
+        self.test_content_string = "Test content"
+        self.more_test_content_string = "More test content"
 
     def test_get_status_display(self):
         self.assertEqual(
@@ -593,14 +599,14 @@ class TestGetStatus(TestCase):
         )
 
     def test_get_status_display_with_translations(self):
-        StringTranslation.objects.create(
+        create_translation(
             translation_of=self.test_content_string,
             context=self.test_charfield_context,
             locale=self.fr_locale,
             data="Contenu de test",
         )
 
-        StringTranslation.objects.create(
+        create_translation(
             translation_of=self.more_test_content_string,
             context=self.test_textfield_context,
             locale=self.fr_locale,
@@ -644,8 +650,8 @@ class TestSaveTarget(TestCase):
             path="test_textfield"
         )
 
-        self.test_content_string = String.objects.get(data="Test content")
-        self.more_test_content_string = String.objects.get(data="More test content")
+        self.test_content_string = "Test content"
+        self.more_test_content_string = "More test content"
 
     @patch.object(transaction, "on_commit", side_effect=lambda func: func())
     def test_save_target(self, _mock_on_commit):
@@ -673,14 +679,14 @@ class TestSaveTarget(TestCase):
         self.assertFalse(translated_page.live)
 
     def test_save_target_with_translations(self):
-        StringTranslation.objects.create(
+        create_translation(
             translation_of=self.test_content_string,
             context=self.test_charfield_context,
             locale=self.fr_locale,
             data="Contenu de test",
         )
 
-        StringTranslation.objects.create(
+        create_translation(
             translation_of=self.more_test_content_string,
             context=self.test_textfield_context,
             locale=self.fr_locale,
@@ -694,7 +700,7 @@ class TestSaveTarget(TestCase):
         self.assertEqual(translated_page.test_textfield, "Plus de contenu de test")
 
     def test_save_target_with_partial_translations(self):
-        StringTranslation.objects.create(
+        create_translation(
             translation_of=self.more_test_content_string,
             context=self.test_textfield_context,
             locale=self.fr_locale,
@@ -716,7 +722,7 @@ class TestSaveTarget(TestCase):
         )
 
         field_context = TranslationContext.objects.get(path="field")
-        StringTranslation.objects.create(
+        create_translation(
             translation_of=self.test_content_string,
             context=field_context,
             locale=self.fr_locale,
@@ -737,7 +743,7 @@ class TestSaveTarget(TestCase):
         )
 
         field_context = TranslationContext.objects.get(path="field")
-        StringTranslation.objects.create(
+        create_translation(
             translation_of=self.test_content_string,
             context=field_context,
             locale=self.fr_locale,
@@ -758,7 +764,7 @@ class TestSaveTarget(TestCase):
         )
 
         field_context = TranslationContext.objects.get(path="field")
-        StringTranslation.objects.create(
+        create_translation(
             translation_of=self.test_content_string,
             context=field_context,
             locale=self.fr_locale,
@@ -791,7 +797,7 @@ class TestSaveTarget(TestCase):
         translation.save_target(publish=False)
 
         field_context = TranslationContext.objects.get(path="field")
-        StringTranslation.objects.create(
+        create_translation(
             translation_of=self.test_content_string,
             context=field_context,
             locale=self.fr_locale,
@@ -815,7 +821,7 @@ class TestSaveTarget(TestCase):
         )
 
         field_context = TranslationContext.objects.get(path="field")
-        StringTranslation.objects.create(
+        create_translation(
             translation_of=self.test_content_string,
             context=field_context,
             locale=self.fr_locale,
@@ -936,8 +942,8 @@ class TestDeleteSourceRemovesAllTranslationData(TestCase):
         )
         fr_translation.save_target()
 
-        StringTranslation.objects.create(
-            translation_of=String.objects.get(data="Test content"),
+        create_translation(
+            translation_of="Test content",
             context=TranslationContext.objects.get(path="test_charfield"),
             locale=self.fr_locale,
             data="Contenu de test",
@@ -951,9 +957,10 @@ class TestDeleteSourceRemovesAllTranslationData(TestCase):
         )
 
         self.assertEqual(Translation.objects.count(), 1)
-        self.assertEqual(StringTranslation.objects.count(), 1)
+        self.assertEqual(UnitTranslation.objects.count(), 1)
         self.assertEqual(SegmentOverride.objects.count(), 1)
-        self.assertEqual(TemplateSegment.objects.count(), 1)
+        # The rich text field is one unit
+        self.assertEqual(TranslationUnit.objects.filter(rich=True).count(), 1)
         self.assertEqual(RelatedObjectSegment.objects.count(), 1)
         self.assertEqual(TranslatableObject.objects.count(), 2)  # page and snippet
         self.assertEqual(TranslationSource.objects.count(), 1)
@@ -962,9 +969,9 @@ class TestDeleteSourceRemovesAllTranslationData(TestCase):
 
         page.delete()
         self.assertEqual(Translation.objects.count(), 0)
-        self.assertEqual(StringTranslation.objects.count(), 0)
+        self.assertEqual(UnitTranslation.objects.count(), 0)
         self.assertEqual(SegmentOverride.objects.count(), 0)
-        self.assertEqual(TemplateSegment.objects.count(), 0)
+        self.assertEqual(TranslationUnit.objects.filter(rich=True).count(), 0)
         self.assertEqual(RelatedObjectSegment.objects.count(), 0)
         self.assertEqual(TranslationSource.objects.count(), 0)
         self.assertEqual(TranslationLog.objects.count(), 0)
@@ -979,8 +986,8 @@ class TestDeleteSourceRemovesAllTranslationData(TestCase):
             target_locale=self.fr_locale,
         )
         fr_translation.save_target()
-        StringTranslation.objects.create(
-            translation_of=String.objects.get(data="Test content"),
+        create_translation(
+            translation_of="Test content",
             context=TranslationContext.objects.get(path="field"),
             locale=self.fr_locale,
             data="Contenu de test",
@@ -994,15 +1001,15 @@ class TestDeleteSourceRemovesAllTranslationData(TestCase):
         )
         es_translation.save_target()
 
-        StringTranslation.objects.create(
-            translation_of=String.objects.get(data="Test content"),
+        create_translation(
+            translation_of="Test content",
             context=TranslationContext.objects.get(path="field"),
             locale=es_locale,
             data="Contenido de prueba",
         )
 
         self.assertEqual(Translation.objects.count(), 2)
-        self.assertEqual(StringTranslation.objects.count(), 2)
+        self.assertEqual(UnitTranslation.objects.count(), 2)
         self.assertEqual(SegmentOverride.objects.count(), 0)
         self.assertEqual(TranslatableObject.objects.count(), 1)
         self.assertEqual(TranslationSource.objects.count(), 1)
@@ -1011,7 +1018,7 @@ class TestDeleteSourceRemovesAllTranslationData(TestCase):
 
         snippet.delete()
         self.assertEqual(Translation.objects.count(), 0)
-        self.assertEqual(StringTranslation.objects.count(), 0)
+        self.assertEqual(UnitTranslation.objects.count(), 0)
         self.assertEqual(SegmentOverride.objects.count(), 0)
         self.assertEqual(TranslationSource.objects.count(), 0)
         self.assertEqual(TranslationLog.objects.count(), 0)
@@ -1110,8 +1117,8 @@ class TestDeleteDestinationRemovesTranslationData(TestCase):
         )
         fr_translation.save_target()
 
-        StringTranslation.objects.create(
-            translation_of=String.objects.get(data="Test content"),
+        create_translation(
+            translation_of="Test content",
             context=TranslationContext.objects.get(path="test_charfield"),
             locale=self.fr_locale,
             data="Contenu de test",
@@ -1130,8 +1137,8 @@ class TestDeleteDestinationRemovesTranslationData(TestCase):
             target_locale=self.es_locale,
         )
         es_translation.save_target()
-        StringTranslation.objects.create(
-            translation_of=String.objects.get(data="Test content"),
+        create_translation(
+            translation_of="Test content",
             context=TranslationContext.objects.get(path="test_charfield"),
             locale=self.es_locale,
             data="Contenido de prueba",
@@ -1145,9 +1152,10 @@ class TestDeleteDestinationRemovesTranslationData(TestCase):
         )
 
         self.assertEqual(Translation.objects.count(), 2)
-        self.assertEqual(StringTranslation.objects.count(), 2)
+        self.assertEqual(UnitTranslation.objects.count(), 2)
         self.assertEqual(SegmentOverride.objects.count(), 2)
-        self.assertEqual(TemplateSegment.objects.count(), 1)
+        # The rich text field is one unit
+        self.assertEqual(TranslationUnit.objects.filter(rich=True).count(), 1)
         self.assertEqual(RelatedObjectSegment.objects.count(), 1)
         self.assertEqual(TranslationSource.objects.count(), 1)
         self.assertEqual(TranslationLog.objects.count(), 2)
@@ -1155,9 +1163,10 @@ class TestDeleteDestinationRemovesTranslationData(TestCase):
 
         page.get_translation(self.fr_locale).delete()
         self.assertEqual(Translation.objects.count(), 1)
-        self.assertEqual(StringTranslation.objects.count(), 1)
+        self.assertEqual(UnitTranslation.objects.count(), 1)
         self.assertEqual(SegmentOverride.objects.count(), 1)
-        self.assertEqual(TemplateSegment.objects.count(), 1)
+        # The rich text field is one unit
+        self.assertEqual(TranslationUnit.objects.filter(rich=True).count(), 1)
         self.assertEqual(TranslationSource.objects.count(), 1)
         self.assertEqual(TranslationLog.objects.count(), 2)
         self.assertEqual(TranslationContext.objects.count(), 4)
@@ -1165,9 +1174,9 @@ class TestDeleteDestinationRemovesTranslationData(TestCase):
         # when all translations are removed, we clean everything, including contexts and logs
         page.get_translation(self.es_locale).delete()
         self.assertEqual(Translation.objects.count(), 0)
-        self.assertEqual(StringTranslation.objects.count(), 0)
+        self.assertEqual(UnitTranslation.objects.count(), 0)
         self.assertEqual(SegmentOverride.objects.count(), 0)
-        self.assertEqual(TemplateSegment.objects.count(), 0)
+        self.assertEqual(TranslationUnit.objects.filter(rich=True).count(), 0)
         self.assertEqual(TranslationSource.objects.count(), 0)
         self.assertEqual(TranslationLog.objects.count(), 0)
         self.assertEqual(TranslationContext.objects.count(), 0)
@@ -1181,8 +1190,8 @@ class TestDeleteDestinationRemovesTranslationData(TestCase):
             target_locale=self.fr_locale,
         )
         fr_translation.save_target()
-        StringTranslation.objects.create(
-            translation_of=String.objects.get(data="Test content"),
+        create_translation(
+            translation_of="Test content",
             context=TranslationContext.objects.get(path="field"),
             locale=self.fr_locale,
             data="Contenu de test",
@@ -1195,8 +1204,8 @@ class TestDeleteDestinationRemovesTranslationData(TestCase):
         )
         es_translation.save_target()
 
-        StringTranslation.objects.create(
-            translation_of=String.objects.get(data="Test content"),
+        create_translation(
+            translation_of="Test content",
             context=TranslationContext.objects.get(path="field"),
             locale=self.es_locale,
             data="Contenido de prueba",
@@ -1204,13 +1213,13 @@ class TestDeleteDestinationRemovesTranslationData(TestCase):
 
         self.assertEqual(Translation.objects.count(), 2)
         self.assertEqual(TranslationSource.objects.count(), 1)
-        self.assertEqual(StringTranslation.objects.count(), 2)
+        self.assertEqual(UnitTranslation.objects.count(), 2)
         self.assertEqual(TranslationLog.objects.count(), 2)
         self.assertEqual(TranslationContext.objects.count(), 1)
 
         snippet.get_translation(self.fr_locale).delete()
         self.assertEqual(Translation.objects.count(), 1)
-        self.assertEqual(StringTranslation.objects.count(), 1)
+        self.assertEqual(UnitTranslation.objects.count(), 1)
         self.assertEqual(TranslationSource.objects.count(), 1)
         self.assertEqual(TranslationContext.objects.count(), 1)
         self.assertEqual(TranslationLog.objects.count(), 2)
@@ -1218,7 +1227,7 @@ class TestDeleteDestinationRemovesTranslationData(TestCase):
         # deleting all translations should remove everything else
         snippet.get_translation(self.es_locale).delete()
         self.assertEqual(Translation.objects.count(), 0)
-        self.assertEqual(StringTranslation.objects.count(), 0)
+        self.assertEqual(UnitTranslation.objects.count(), 0)
         self.assertEqual(TranslationSource.objects.count(), 0)
         self.assertEqual(TranslationContext.objects.count(), 0)
         self.assertEqual(TranslationLog.objects.count(), 0)

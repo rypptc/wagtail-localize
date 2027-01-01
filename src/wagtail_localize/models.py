@@ -1,6 +1,8 @@
 import json
 import uuid
 
+from collections import Counter
+
 import polib
 
 from django.apps import apps
@@ -12,19 +14,12 @@ from django.core.serializers.json import DjangoJSONEncoder
 from django.db import OperationalError, models, transaction
 from django.db.migrations.recorder import MigrationRecorder
 from django.db.models import (
-    Case,
     Count,
-    Exists,
     F,
-    IntegerField,
     OuterRef,
     Q,
     Subquery,
-    Sum,
-    Value,
-    When,
 )
-from django.db.models.functions import Coalesce
 from django.db.models.signals import post_delete, post_save
 from django.dispatch import receiver
 from django.urls import reverse
@@ -60,12 +55,12 @@ from .locales.components import LocaleComponentModelForm, register_locale_compon
 from .segments import (
     OverridableSegmentValue,
     RelatedObjectSegmentValue,
+    RichTextSegmentValue,
     StringSegmentValue,
-    TemplateSegmentValue,
 )
 from .segments.extract import extract_segments
 from .segments.ingest import ingest_segments
-from .strings import StringValue, validate_translation_links
+from .strings import StringValue, is_same_rich_text, validate_translation_links
 from .tasks import background
 
 
@@ -564,32 +559,35 @@ class TranslationSource(models.Model):
 
         This is called by `from_instance` so you don't usually need to call this manually.
         """
-        seen_string_segment_ids = []
-        seen_template_segment_ids = []
+        seen_unit_ids = []
         seen_related_object_segment_ids = []
         seen_overridable_segment_ids = []
+        path_counts = Counter()
 
         instance = self.as_instance()
         for segment in extract_segments(instance):
-            if isinstance(segment, TemplateSegmentValue):
-                segment_obj = TemplateSegment.from_value(self, segment)
-                seen_template_segment_ids.append(segment_obj.id)
-            elif isinstance(segment, RelatedObjectSegmentValue):
+            if isinstance(segment, RelatedObjectSegmentValue):
                 segment_obj = RelatedObjectSegment.from_value(self, segment)
                 seen_related_object_segment_ids.append(segment_obj.id)
             elif isinstance(segment, OverridableSegmentValue):
                 segment_obj = OverridableSegment.from_value(self, segment)
                 seen_overridable_segment_ids.append(segment_obj.id)
             else:
-                segment_obj = StringSegment.from_value(self, self.locale, segment)
-                seen_string_segment_ids.append(segment_obj.id)
+                # A custom block can give two texts the same path. Number the
+                # repeats, so that one doesn't overwrite the other
+                location = segment.path
+                if path_counts[segment.path]:
+                    location += f"#~{path_counts[segment.path]}"
+                path_counts[segment.path] += 1
+
+                segment_obj = TranslationUnit.from_value(self, segment, location)
+                seen_unit_ids.append(segment_obj.id)
 
             # Make sure the segment's field_path is pre-populated
             segment_obj.context.get_field_path(instance)
 
         # Delete any segments that weren't mentioned
-        self.stringsegment_set.exclude(id__in=seen_string_segment_ids).delete()
-        self.templatesegment_set.exclude(id__in=seen_template_segment_ids).delete()
+        self.translationunit_set.exclude(id__in=seen_unit_ids).update(active=False)
         self.relatedobjectsegment_set.exclude(
             id__in=seen_related_object_segment_ids
         ).delete()
@@ -609,12 +607,10 @@ class TranslationSource(models.Model):
         # Get messages
         messages = []
 
-        for string_segment in (
-            StringSegment.objects.filter(source=self)
-            .order_by("order")
-            .select_related("context", "string")
+        for unit in self.translationunit_set.filter(active=True, rich=False).order_by(
+            "order"
         ):
-            messages.append((string_segment.string.data, string_segment.context.path))
+            messages.append((unit.source_text, unit.location))
 
         # Build a PO file
         po = polib.POFile(wrapwidth=200)
@@ -639,15 +635,9 @@ class TranslationSource(models.Model):
         """
         Returns a list of segments that can be passed into "ingest_segments" to translate an object.
         """
-        string_segments = (
-            StringSegment.objects.filter(source=self)
+        units = (
+            TranslationUnit.objects.filter(source=self, active=True)
             .annotate_translation(locale)
-            .select_related("context", "string")
-        )
-
-        template_segments = (
-            TemplateSegment.objects.filter(source=self)
-            .select_related("template")
             .select_related("context")
         )
 
@@ -666,32 +656,20 @@ class TranslationSource(models.Model):
 
         segments = []
 
-        for string_segment in string_segments:
-            if string_segment.translation:
-                string = StringValue(string_segment.translation)
+        for unit in units:
+            if unit.translation:
+                text = unit.translation
             elif fallback:
-                string = StringValue(string_segment.string.data)
+                text = unit.source_text
             else:
-                raise MissingTranslationError(string_segment, locale)
+                raise MissingTranslationError(unit, locale)
 
-            segment_value = StringSegmentValue(
-                string_segment.context.path,
-                string,
-                attrs=json.loads(string_segment.attrs),
-            ).with_order(string_segment.order)
+            if unit.rich:
+                segment_value = RichTextSegmentValue(unit.context.path, text)
+            else:
+                segment_value = StringSegmentValue(unit.context.path, StringValue(text))
 
-            segments.append(segment_value)
-
-        for template_segment in template_segments:
-            template = template_segment.template
-            segment_value = TemplateSegmentValue(
-                template_segment.context.path,
-                template.template_format,
-                template.template,
-                template.string_count,
-                order=template_segment.order,
-            )
-            segments.append(segment_value)
+            segments.append(segment_value.with_order(unit.order))
 
         for related_object_segment in related_object_segments:
             if related_object_segment.object.has_translation(locale):
@@ -853,20 +831,14 @@ class TranslationSource(models.Model):
                     # TODO (someday): How would we handle validation errors for non-translatable fields?
                     continue
 
-                # Check for string translation
-                try:
-                    string_translation = StringTranslation.objects.get(
-                        translation_of_id__in=StringSegment.objects.filter(
-                            source=self
-                        ).values_list("string_id", flat=True),
-                        context=context,
-                        locale=locale,
-                    )
-
-                    string_translation.set_field_error(errors)
-
-                except StringTranslation.DoesNotExist:
-                    pass
+                # Check for unit translations
+                for unit_translation in UnitTranslation.objects.filter(
+                    unit__source=self,
+                    unit__active=True,
+                    unit__context=context,
+                    locale=locale,
+                ):
+                    unit_translation.set_field_error(errors)
 
                 # Check for segment override
                 try:
@@ -1134,38 +1106,14 @@ class Translation(models.Model):
         Gets the current translation progress.
 
         Returns
-            tuple[int, int]: A two-tuple of integers. First integer is the total number of string segments to be translated.
-                The second integer is the number of string segments that have been translated so far.
+            tuple[int, int]: The number of units to translate, and how many of them have an
+                up to date translation without errors.
         """
-        # Get QuerySet of Segments that need to be translated
-        required_segments = StringSegment.objects.filter(source_id=self.source_id)
+        units = TranslationUnit.objects.filter(source_id=self.source_id, active=True)
+        units = units.annotate_translation(self.target_locale_id)
+        progress = units.aggregate(total=Count("pk"), translated=Count("translation"))
 
-        # Annotate each Segment with a flag that indicates whether the segment is translated
-        # into the locale
-        required_segments = required_segments.annotate(
-            is_translated=Exists(
-                StringTranslation.objects.filter(
-                    translation_of_id=OuterRef("string_id"),
-                    context_id=OuterRef("context_id"),
-                    locale_id=self.target_locale_id,
-                    has_error=False,
-                )
-            )
-        )
-
-        # Count the total number of segments and the number of translated segments
-        aggs = required_segments.annotate(
-            is_translated_i=Case(
-                When(is_translated=True, then=Value(1)),
-                default=Value(0),
-                output_field=IntegerField(),
-            )
-        ).aggregate(
-            total_segments=Count("pk"),
-            translated_segments=Coalesce(Sum("is_translated_i"), 0),
-        )
-
-        return aggs["total_segments"], aggs["translated_segments"]
+        return progress["total"], progress["translated"]
 
     def get_status_display(self):
         """
@@ -1190,20 +1138,18 @@ class Translation(models.Model):
         # Get messages
         messages = []
 
-        string_segments = (
-            StringSegment.objects.filter(source=self.source)
-            .order_by("order")
-            .select_related("context", "string")
-            .annotate_translation(self.target_locale, include_errors=True)
+        units = self.source.translationunit_set.filter(active=True, rich=False)
+        unit_translations = UnitTranslation.objects.filter(
+            unit__source=self.source, unit__rich=False, locale=self.target_locale
         )
+        up_to_date = unit_translations.filter(
+            unit__active=True, translated_from=F("unit__source_text")
+        )
+        translations = dict(up_to_date.values_list("unit_id", "data"))
 
-        for string_segment in string_segments:
+        for unit in units.order_by("order"):
             messages.append(
-                (
-                    string_segment.string.data,
-                    string_segment.context.path,
-                    string_segment.translation,
-                )
+                (unit.source_text, unit.location, translations.get(unit.id))
             )
 
         # Build a PO file
@@ -1224,27 +1170,16 @@ class Translation(models.Model):
                 )
             )
 
-        # Add any obsolete segments that have translations for future reference
-        # We find this by looking for obsolete contexts and annotate the latest
-        # translation for each one. Contexts that were never translated are
-        # excluded
-        for translation in (
-            StringTranslation.objects.filter(
-                context__object_id=self.source.object_id, locale=self.target_locale
-            )
-            .exclude(
-                translation_of_id__in=StringSegment.objects.filter(
-                    source=self.source
-                ).values_list("string_id", flat=True)
-            )
-            .select_related("translation_of", "context")
-            .iterator()
-        ):
+        # Add the translations of texts that changed or are no longer in the source,
+        # for future reference
+        for translation in unit_translations.exclude(
+            id__in=up_to_date.values("id")
+        ).select_related("unit"):
             po.append(
                 polib.POEntry(
-                    msgid=translation.translation_of.data,
+                    msgid=translation.translated_from or translation.unit.source_text,
                     msgstr=translation.data or "",
-                    msgctxt=translation.context.path,
+                    msgctxt=translation.unit.location,
                     obsolete=True,
                 )
             )
@@ -1277,73 +1212,66 @@ class Translation(models.Model):
         ] != str(self.uuid):
             return []
 
+        units = {
+            unit.location: unit
+            for unit in self.source.translationunit_set.filter(rich=False)
+        }
+        source_texts = {unit.source_text for unit in units.values()}
+        unit_translations = UnitTranslation.objects.filter(
+            unit__source=self.source, unit__rich=False, locale=self.target_locale
+        )
+        translations = {
+            translation.unit_id: translation for translation in unit_translations
+        }
+
         for index, entry in enumerate(po):
-            try:
-                # Filter by hash instead to avoid case sensitivity issues
-                # https://github.com/wagtail/wagtail-localize/issues/758
-                string = String.objects.get(
-                    locale_id=self.source.locale_id,
-                    data_hash=String._get_data_hash(entry.msgid),
-                )
-                context = TranslationContext.objects.get(
-                    object_id=self.source.object_id, path=entry.msgctxt
-                )
+            unit = units.get(entry.msgctxt)
+            if unit is None:
+                warnings.append(UnknownContext(index, entry.msgctxt))
+                continue
 
-                # Ignore blank strings
-                if not entry.msgstr:
-                    continue
+            translation = translations.get(unit.id)
 
-                # Ignore if the string doesn't appear in this context, and if there is not an obsolete StringTranslation
-                if (
-                    not StringSegment.objects.filter(
-                        string=string, context=context
-                    ).exists()
-                    and not StringTranslation.objects.filter(
-                        translation_of=string, context=context
-                    ).exists()
-                ):
+            # The entry is for the current text, or for the earlier text of a
+            # translation that is kept for reference
+            is_current = unit.active and entry.msgid == unit.source_text
+            if not is_current and (
+                translation is None or entry.msgid != translation.translated_from
+            ):
+                if entry.msgid in source_texts:
                     warnings.append(
                         StringNotUsedInContext(index, entry.msgid, entry.msgctxt)
                     )
-                    continue
+                else:
+                    warnings.append(UnknownString(index, entry.msgid))
+                continue
 
-                string_translation, created = string.translations.get_or_create(
-                    locale_id=self.target_locale_id,
-                    context=context,
-                    defaults={
-                        "data": entry.msgstr,
-                        "updated_at": timezone.now(),
-                        "translation_type": translation_type,
-                        "tool_name": tool_name,
-                        "last_translated_by": user,
-                        "has_error": False,
-                        "field_error": "",
-                    },
-                )
+            # Ignore blank strings
+            if not entry.msgstr:
+                continue
 
-                seen_translation_ids.add(string_translation.id)
+            if translation is None:
+                translation = UnitTranslation(unit=unit, locale=self.target_locale)
 
-                if not created and string_translation.data != entry.msgstr:
-                    # Update the string_translation only if it has changed
-                    string_translation.data = entry.msgstr
-                    string_translation.translation_type = translation_type
-                    string_translation.tool_name = tool_name
-                    string_translation.last_translated_by = user
-                    string_translation.updated_at = timezone.now()
-                    string_translation.has_error = False  # reset the error flag.
-                    string_translation.save()
+            # Save the translation only if it has changed
+            if (
+                translation.data != entry.msgstr
+                or translation.translated_from != entry.msgid
+            ):
+                translation.data = entry.msgstr
+                translation.translated_from = entry.msgid
+                translation.translation_type = translation_type
+                translation.tool_name = tool_name
+                translation.last_translated_by = user
+                translation.has_error = False  # reset the error flag.
+                translation.field_error = ""
+                translation.save()
 
-            except TranslationContext.DoesNotExist:
-                warnings.append(UnknownContext(index, entry.msgctxt))
-
-            except String.DoesNotExist:
-                warnings.append(UnknownString(index, entry.msgid))
+            seen_translation_ids.add(translation.id)
 
         # Delete any translations that weren't mentioned
         if delete:
-            StringTranslation.objects.filter(
-                context__object_id=self.source.object_id, locale=self.target_locale
-            ).exclude(id__in=seen_translation_ids).delete()
+            unit_translations.exclude(id__in=seen_translation_ids).delete()
 
         return warnings
 
@@ -2070,6 +1998,23 @@ class StringSegment(BaseSegment):
         return segment
 
 
+class TranslationUnitQuerySet(models.QuerySet):
+    def annotate_translation(self, locale):
+        """
+        Adds a 'translation' field with the translation of each unit into the
+        specified locale. It's None if there isn't one, if it has an error, or
+        if the source text has changed since it was made.
+        """
+        translations = UnitTranslation.objects.filter(
+            unit_id=OuterRef("pk"),
+            locale_id=pk(locale),
+            translated_from=OuterRef("source_text"),
+            has_error=False,
+        )
+
+        return self.annotate(translation=Subquery(translations.values("data")))
+
+
 class TranslationUnit(BaseSegment):
     """
     A translatable field or block of a TranslationSource.
@@ -2082,6 +2027,8 @@ class TranslationUnit(BaseSegment):
     source_text = models.TextField()
     rich = models.BooleanField(default=False)
     active = models.BooleanField(default=True)
+
+    objects = TranslationUnitQuerySet.as_manager()
 
     class Meta:
         constraints = [
@@ -2100,6 +2047,40 @@ class TranslationUnit(BaseSegment):
         Returns a UUID for the given location, for indexing long locations.
         """
         return uuid.uuid5(cls.LOCATION_UUID_NAMESPACE, location)
+
+    @classmethod
+    def from_value(cls, source, value, location):
+        """
+        Creates or updates the unit of ``source`` at ``location``.
+        """
+        rich = isinstance(value, RichTextSegmentValue)
+
+        context, created = TranslationContext.objects.get_or_create(
+            object_id=source.object_id,
+            path=value.path,
+        )
+
+        unit, created = cls.objects.update_or_create(
+            source=source,
+            location_id=cls.get_location_id(location),
+            defaults={
+                "location": location,
+                "context": context,
+                "order": value.order,
+                "source_text": value.html if rich else value.string.data,
+                "rich": rich,
+                "active": True,
+            },
+        )
+
+        if rich:
+            # Ignore HTML changes that aren't real changes to the content
+            for translation in unit.translations.exclude(translated_from=None):
+                if is_same_rich_text(translation.translated_from, unit.source_text):
+                    translation.translated_from = unit.source_text
+                    translation.save(update_fields=["translated_from"])
+
+        return unit
 
 
 class UnitTranslation(models.Model):
@@ -2150,6 +2131,98 @@ class UnitTranslation(models.Model):
 
     def __str__(self):
         return f"UnitTranslation: {self.unit_id}, {self.locale_id}, {self.translation_type}"
+
+    def save(self, *args, **kwargs):
+        update_fields = kwargs.get("update_fields")
+        super().save(*args, **kwargs)
+
+        # Translations can come from external tools, so invalid HTML is saved to be
+        # fixed in Wagtail, but marked as an error so that it isn't published
+        updating_data = update_fields is None or "data" in update_fields
+        if updating_data and not self.has_error and not self.unit.rich:
+            try:
+                StringValue.from_translated_html(self.data)
+                validate_translation_links(self.unit.source_text, self.data)
+            except ValueError:
+                self.has_error = True
+                self.save(update_fields=["has_error"])
+
+    def set_field_error(self, error):
+        """
+        Marks this translation with the validation error raised when publishing it.
+
+        Note: Only the first error is stored.
+        """
+        self.has_error = True
+        self.field_error = error[0].messages[0]
+        self.save(update_fields=["has_error", "field_error"])
+
+    def get_comment(self):
+        """
+        Returns a comment to display to the user containing info on how and when the unit was translated.
+
+        Returns:
+            str: A comment to display to the user.
+        """
+        if self.tool_name:
+            return _("Translated with {tool_name} on {date}").format(
+                tool_name=self.tool_name, date=self.updated_at.strftime(DATE_FORMAT)
+            )
+
+        elif self.translation_type == self.TRANSLATION_TYPE_MANUAL:
+            return _("Translated manually on {date}").format(
+                date=self.updated_at.strftime(DATE_FORMAT)
+            )
+
+        elif self.translation_type == self.TRANSLATION_TYPE_MACHINE:
+            return _("Machine translated on {date}").format(
+                date=self.updated_at.strftime(DATE_FORMAT)
+            )
+
+    def get_error(self):
+        """
+        Returns a string containing any validation errors on the saved value.
+
+        Returns:
+            str: The validation error if there is one.
+            None: If there isn't an error.
+        """
+        if not self.has_error:
+            return
+
+        # Check for HTML validation errors
+        if not self.unit.rich:
+            try:
+                StringValue.from_translated_html(self.data)
+                validate_translation_links(self.unit.source_text, self.data)
+            except ValueError as e:
+                return e.args[0]
+
+        # Check if a database error was raised when we last attempted to publish
+        if self.field_error:
+            return self.field_error
+
+
+@receiver(post_save, sender=UnitTranslation)
+def post_save_unit_translation(instance, **kwargs):
+    # If the translation is of a page title, update that page's draft_title field
+    if instance.unit.context.path == "title":
+        # Note: if this isn't the title of a page, this should do nothing
+        get_page_model().objects.filter(
+            translation_key=instance.unit.context.object_id,
+            locale_id=instance.locale_id,
+        ).update(draft_title=instance.data)
+
+
+@receiver(post_delete, sender=UnitTranslation)
+def post_delete_unit_translation(instance, **kwargs):
+    # If the translation is of a page title, reset that page's draft title to the main title
+    if instance.unit.context.path == "title":
+        # Note: if this isn't the title of a page, this should do nothing
+        get_page_model().objects.filter(
+            translation_key=instance.unit.context.object_id,
+            locale_id=instance.locale_id,
+        ).update(draft_title=F("title"))
 
 
 class TemplateSegment(BaseSegment):
@@ -2345,6 +2418,9 @@ def cleanup_translation_on_delete(instance, **kwargs):
     StringTranslation.objects.filter(
         context__object_id=translation_key, locale=locale_id
     ).delete()
+    UnitTranslation.objects.filter(
+        unit__context__object_id=translation_key, locale=locale_id
+    ).delete()
     SegmentOverride.objects.filter(
         context__object__translation_key=translation_key, locale=locale_id
     ).delete()
@@ -2363,6 +2439,7 @@ def cleanup_translation_on_delete(instance, **kwargs):
             RelatedObjectSegment,
             StringSegment,
             TemplateSegment,
+            TranslationUnit,
         ]:
             model.objects.filter(context__object_id=translation_key).delete()
 

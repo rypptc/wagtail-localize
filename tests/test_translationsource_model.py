@@ -16,17 +16,15 @@ from tests.testapp.models import (
     TestSnippet,
     TestSynchronizedChildObject,
 )
+from tests.utils import create_translation
 from wagtail_localize.models import (
     MissingRelatedObjectError,
     MissingTranslationError,
     SourceDeletedError,
-    String,
-    StringTranslation,
     TranslationContext,
     TranslationSource,
 )
 from wagtail_localize.segments import RelatedObjectSegmentValue
-from wagtail_localize.strings import StringValue
 
 
 if settings.USE_CUSTOM_PAGE_MODEL:
@@ -412,10 +410,8 @@ class TestCreateOrUpdateTranslationForPage(TestCase):
         self.translated_snippet.save()
 
         # Add translation for test_charfield
-        self.string = String.from_value(
-            self.source_locale, StringValue.from_plaintext("This is some test content")
-        )
-        self.translation = StringTranslation.objects.create(
+        self.string = "This is some test content"
+        self.translation = create_translation(
             translation_of=self.string,
             locale=self.dest_locale,
             context=TranslationContext.objects.get(
@@ -464,7 +460,7 @@ class TestCreateOrUpdateTranslationForPage(TestCase):
         translated_parent = self.page.copy_for_translation(self.dest_locale)
 
         # Create a translation for the new context
-        StringTranslation.objects.create(
+        create_translation(
             translation_of=self.string,
             locale=self.dest_locale,
             context=TranslationContext.objects.get(
@@ -654,7 +650,7 @@ class TestCreateOrUpdateTranslationForPage(TestCase):
         ) = TranslationSource.update_or_create_from_instance(self.page)
 
         # Create a translation for the new context
-        StringTranslation.objects.create(
+        create_translation(
             translation_of=self.string,
             locale=self.dest_locale,
             context=TranslationContext.objects.get(
@@ -684,7 +680,7 @@ class TestCreateOrUpdateTranslationForPage(TestCase):
 
         self.assertEqual(e.exception.segment.source, self.source)
         self.assertEqual(e.exception.segment.context.path, "test_charfield")
-        self.assertEqual(e.exception.segment.string, self.string)
+        self.assertEqual(e.exception.segment.source_text, self.string)
         self.assertEqual(e.exception.locale, self.dest_locale)
 
     @override_settings(WAGTAILLOCALIZE_DISABLE_ON_DELETE=True)
@@ -757,10 +753,8 @@ class TestCreateOrUpdateTranslationForSnippet(TestCase):
         self.dest_locale = Locale.objects.create(language_code="fr")
 
         # Add translation for field
-        self.string = String.from_value(
-            self.source_locale, StringValue.from_plaintext("Test snippet content")
-        )
-        self.translation = StringTranslation.objects.create(
+        self.string = "Test snippet content"
+        self.translation = create_translation(
             translation_of=self.string,
             locale=self.dest_locale,
             context=TranslationContext.objects.get(
@@ -770,10 +764,8 @@ class TestCreateOrUpdateTranslationForSnippet(TestCase):
         )
 
         # Add translation for small_charfield
-        self.small_string = String.from_value(
-            self.source_locale, StringValue.from_plaintext("Small text")
-        )
-        self.small_translation = StringTranslation.objects.create(
+        self.small_string = "Small text"
+        self.small_translation = create_translation(
             translation_of=self.small_string,
             locale=self.dest_locale,
             context=TranslationContext.objects.get(
@@ -855,10 +847,8 @@ class TestCreateOrUpdateTranslationForRevisionsWithoutDraftsSnippet(
         )
 
         # Add translation for field
-        self.string = String.from_value(
-            self.source_locale, StringValue.from_plaintext("Test snippet content")
-        )
-        self.translation = StringTranslation.objects.create(
+        self.string = "Test snippet content"
+        self.translation = create_translation(
             translation_of=self.string,
             locale=self.dest_locale,
             context=TranslationContext.objects.get(
@@ -920,8 +910,8 @@ class TestGetEphemeralTranslatedInstance(TestCase):
         self.source.update_from_db()
 
         # Add translation for test_charfield
-        self.translation = StringTranslation.objects.create(
-            translation_of=String.objects.get(data="This is some test content"),
+        self.translation = create_translation(
+            translation_of="This is some test content",
             locale=self.dest_locale,
             context=TranslationContext.objects.get(
                 object_id=self.page.translation_key, path="test_charfield"
@@ -930,8 +920,8 @@ class TestGetEphemeralTranslatedInstance(TestCase):
         )
 
         # Add translation for child object
-        self.translation = StringTranslation.objects.create(
-            translation_of=String.objects.get(data="This is a test child object"),
+        self.translation = create_translation(
+            translation_of="This is a test child object",
             locale=self.dest_locale,
             context=TranslationContext.objects.get(
                 object_id=self.page.translation_key,
@@ -972,8 +962,8 @@ class TestGetEphemeralTranslatedInstance(TestCase):
             self.source.get_ephemeral_translated_instance(self.dest_locale)
 
         # Add a translation for test_textfield to make the error go away
-        self.translation = StringTranslation.objects.create(
-            translation_of=String.objects.get(data="Updated textfield"),
+        self.translation = create_translation(
+            translation_of="Updated textfield",
             locale=self.dest_locale,
             context=TranslationContext.objects.get(
                 object_id=self.page.translation_key, path="test_textfield"
