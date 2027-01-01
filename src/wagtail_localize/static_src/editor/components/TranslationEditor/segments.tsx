@@ -51,6 +51,8 @@ function saveTranslation(
         // Create/update the translation
         const formData = new FormData();
         formData.append('value', value);
+        // The text that was translated, in case it has changed since then
+        formData.append('source', segment.source);
 
         fetch(segment.editUrl, {
             credentials: 'same-origin',

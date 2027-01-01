@@ -2455,6 +2455,41 @@ class TestEditStringTranslationAPIView(EditTranslationTestData, APITestCase):
         self.assertEqual(translation.tool_name, "")
         self.assertEqual(translation.last_translated_by, self.user)
 
+    def test_save_translation_after_the_source_text_changed(self):
+        plain = TranslationUnit.objects.get(location="test_charfield")
+        rich = TranslationUnit.objects.get(location="test_richtextfield")
+        rich_value = ContentstateConverter([]).from_database_format("<p>Levures</p>")
+
+        for unit, value, same, other in [
+            (plain, "Un champ", plain.source_text, "An earlier\r\nchar field"),
+            (
+                rich,
+                rich_value,
+                rich.source_text.replace("<h1>", '<h1 data-block-key="a1b2c">'),
+                "<p>An earlier text</p>",
+            ),
+        ]:
+            url = reverse(
+                "wagtail_localize:edit_string_translation",
+                args=[self.page_translation.id, unit.id],
+            )
+            with self.subTest(rich=unit.rich):
+                response = self.client.put(url, {"value": value, "source": other})
+                self.assertEqual(response.status_code, 201)
+                self.assertTrue(response.json()["needs_review"])
+                self.assertIn("Reload the page", response.json()["comment"])
+                self.assertEqual(
+                    unit.translations.get().translated_from,
+                    other.replace("\r\n", "\n"),
+                )
+
+                # It's up to date if the editor shows the current text
+                response = self.client.put(url, {"value": value, "source": same})
+                self.assertFalse(response.json()["needs_review"])
+                self.assertEqual(
+                    unit.translations.get().translated_from, unit.source_text
+                )
+
     def test_update_string_translation(self):
         create_translation(
             translation_of="A char field",

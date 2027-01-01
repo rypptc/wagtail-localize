@@ -68,6 +68,7 @@ from wagtail_localize.strings import (
     StringValue,
     extract_strings,
     get_lost_formats,
+    is_same_rich_text,
     restore_translated_rich_text,
 )
 
@@ -1291,12 +1292,23 @@ def edit_string_translation(request, translation_id, string_segment_id):
             widget = get_rich_text_widget(source_instance, unit)
             value = widget.value_from_datadict({"value": value}, {}, "value")
 
+        # The source text can change while the editor is open. Forms send line breaks
+        # as "\r\n"
+        source_text = request.POST.get("source", unit.source_text)
+        source_text = source_text.replace("\r\n", "\n")
+        if unit.rich:
+            source_has_changed = not is_same_rich_text(source_text, unit.source_text)
+        else:
+            source_has_changed = source_text != unit.source_text.replace("\r\n", "\n")
+
         unit_translation, created = UnitTranslation.objects.update_or_create(
             unit=unit,
             locale_id=translation.target_locale_id,
             defaults={
                 "data": value,
-                "translated_from": unit.source_text,
+                "translated_from": source_text
+                if source_has_changed
+                else unit.source_text,
                 "translation_type": UnitTranslation.TRANSLATION_TYPE_MANUAL,
                 "tool_name": "",
                 "last_translated_by": request.user,
@@ -1305,11 +1317,17 @@ def edit_string_translation(request, translation_id, string_segment_id):
             },
         )
 
+        data = UnitTranslationSerializer(
+            unit_translation, context={"source_instance": source_instance}
+        ).data
+        if source_has_changed and not data["error"]:
+            data["comment"] = _(
+                "Your translation was saved, but the original text has changed. "
+                "Reload the page to review it."
+            )
+
         return Response(
-            UnitTranslationSerializer(
-                unit_translation, context={"source_instance": source_instance}
-            ).data,
-            status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
+            data, status=status.HTTP_201_CREATED if created else status.HTTP_200_OK
         )
 
     elif request.method == "DELETE":
