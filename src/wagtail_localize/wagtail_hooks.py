@@ -70,6 +70,11 @@ def register_admin_urls():
             name="edit_string_translation",
         ),
         path(
+            "translate/<int:translation_id>/strings/<int:string_segment_id>/changes/",
+            edit_translation.source_changes,
+            name="source_changes",
+        ),
+        path(
             "translate/<int:translation_id>/overrides/<int:overridable_segment_id>/edit/",
             edit_translation.edit_override,
             name="edit_override",

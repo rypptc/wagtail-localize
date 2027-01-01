@@ -656,6 +656,22 @@ const EditorStringSegment: FunctionComponent<EditorStringSegmentProps> = ({
             }
         }
 
+        if (translation && translation.sourceChanged) {
+            const onClickShowChanges = () => {
+                (window as any).ModalWorkflow({
+                    url: segment.sourceChangesUrl,
+                });
+            };
+
+            buttons.push(
+                <li key="changes">
+                    <ActionButton onClick={onClickShowChanges}>
+                        {gettext('See what changed')}
+                    </ActionButton>
+                </li>
+            );
+        }
+
         if (!isLocked) {
             buttons.push(
                 <li key="edit">

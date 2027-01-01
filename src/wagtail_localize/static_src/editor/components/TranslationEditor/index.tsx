@@ -88,6 +88,7 @@ export interface StringSegment extends SegmentCommon {
     source: string;
     richText: RichTextSource | null;
     editUrl: string;
+    sourceChangesUrl: string;
 }
 
 export interface SynchronisedValueSegment extends SegmentCommon {
@@ -137,6 +138,7 @@ export interface StringTranslationAPI {
     comment: string;
     last_translated_by: User | null;
     needs_review: boolean;
+    source_changed: boolean;
     rich_text: RichTextTranslation | null;
 }
 
@@ -147,6 +149,7 @@ export interface StringTranslation {
     comment: string;
     translatedBy: User | null;
     needsReview: boolean;
+    sourceChanged: boolean;
     richText: RichTextTranslation | null;
 }
 
@@ -221,6 +224,7 @@ const TranslationEditor: FunctionComponent<EditorProps> = (props) => {
                 : translation.comment,
             translatedBy: translation.last_translated_by,
             needsReview: translation.needs_review,
+            sourceChanged: translation.source_changed,
             richText: translation.rich_text,
         });
     });

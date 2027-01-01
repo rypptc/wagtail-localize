@@ -1896,6 +1896,17 @@ class UnitTranslation(models.Model):
         self.field_error = error[0].messages[0]
         self.save(update_fields=["has_error", "field_error"])
 
+    def has_source_changed(self):
+        """
+        Whether the source text is different to the one that was translated. It's False
+        if it isn't known, or if some paragraphs are still to be translated.
+        """
+        return (
+            bool(self.translated_from)
+            and UNTRANSLATED not in self.translated_from
+            and self.translated_from != self.unit.source_text
+        )
+
     def get_comment(self):
         """
         Returns a comment to display to the user containing info on how and when the unit was translated.

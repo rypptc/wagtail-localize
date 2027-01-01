@@ -20,7 +20,7 @@ from django.utils.decorators import method_decorator
 from django.utils.functional import cached_property
 from django.utils.text import capfirst, slugify
 from django.utils.translation import gettext as _
-from django.views.decorators.http import require_POST
+from django.views.decorators.http import require_GET, require_POST
 from modelcluster.fields import ParentalKey
 from rest_framework import serializers, status
 from rest_framework.authentication import SessionAuthentication
@@ -34,6 +34,7 @@ from rest_framework.response import Response
 from wagtail import VERSION as WAGTAIL_VERSION
 from wagtail import blocks
 from wagtail.admin import messages
+from wagtail.admin.modal_workflow import render_modal_workflow
 from wagtail.admin.panels import FieldPanel, InlinePanel, ObjectList, TabbedInterface
 from wagtail.admin.panels import PanelGroup as BaseCompositeEditHandler
 from wagtail.admin.panels import get_edit_handler as get_snippet_edit_handler
@@ -53,6 +54,7 @@ from wagtail.snippets.models import get_snippet_models
 from wagtail.snippets.permissions import get_permission_name, user_can_edit_snippet_type
 from wagtail.utils.decorators import xframe_options_sameorigin_override
 
+from wagtail_localize.compare import compare_source_texts
 from wagtail_localize.compat import DATE_FORMAT
 from wagtail_localize.machine_translators import get_machine_translator
 from wagtail_localize.models import (
@@ -99,6 +101,7 @@ class UnitTranslationSerializer(serializers.ModelSerializer):
     comment = serializers.ReadOnlyField(source="get_comment")
     last_translated_by = UserSerializer()
     needs_review = serializers.SerializerMethodField()
+    source_changed = serializers.ReadOnlyField(source="has_source_changed")
     rich_text = serializers.SerializerMethodField()
 
     def get_needs_review(self, translation):
@@ -124,6 +127,7 @@ class UnitTranslationSerializer(serializers.ModelSerializer):
             "comment",
             "last_translated_by",
             "needs_review",
+            "source_changed",
             "rich_text",
         ]
 
@@ -780,6 +784,10 @@ def edit_translation(request, translation: Translation, instance):
                         "string_segment_id": unit.id,
                     },
                 ),
+                "sourceChangesUrl": reverse(
+                    "wagtail_localize:source_changes",
+                    args=[translation.id, unit.id],
+                ),
                 "order": unit.order,
             }
         )
@@ -1348,6 +1356,40 @@ def edit_string_translation(request, translation_id, string_segment_id):
         else:
             # Note: this is still considered a success in the frontend
             return Response(status=status.HTTP_404_NOT_FOUND)
+
+
+@require_GET
+def source_changes(request, translation_id, string_segment_id):
+    """
+    Shows what changed in a source text since it was translated.
+    """
+    translation = get_object_or_404(Translation, id=translation_id)
+    if not user_can_edit_instance(request.user, translation.get_target_instance()):
+        raise PermissionDenied
+
+    unit_translation = get_object_or_404(
+        UnitTranslation.objects.select_related("unit__context"),
+        unit_id=string_segment_id,
+        unit__source=translation.source,
+        unit__active=True,
+        locale=translation.target_locale,
+    )
+    if not unit_translation.has_source_changed():
+        raise Http404
+
+    unit = unit_translation.unit
+    return render_modal_workflow(
+        request,
+        "wagtail_localize/admin/source_changes.html",
+        template_vars={
+            "label": get_unit_label(translation.source.get_source_instance(), unit),
+            "language": translation.source.locale.get_display_name(),
+            "language_code": translation.source.locale.language_code,
+            "changes": compare_source_texts(
+                unit_translation.translated_from, unit.source_text, rich=unit.rich
+            ),
+        },
+    )
 
 
 @api_view(["PUT", "DELETE"])

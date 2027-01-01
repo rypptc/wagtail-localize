@@ -2436,6 +2436,7 @@ class TestEditStringTranslationAPIView(EditTranslationTestData, APITestCase):
             {
                 "segment_id": string_segment.id,
                 "needs_review": False,
+                "source_changed": False,
                 "rich_text": None,
                 "data": "Un champ de caractères",
                 "error": None,
@@ -2454,6 +2455,49 @@ class TestEditStringTranslationAPIView(EditTranslationTestData, APITestCase):
         )
         self.assertEqual(translation.tool_name, "")
         self.assertEqual(translation.last_translated_by, self.user)
+
+    def test_source_changes(self):
+        translation = create_translation(
+            translation_of="A char field",
+            context=TranslationContext.objects.get(path="test_charfield"),
+            locale=self.fr_locale,
+            data="Un champ de caractères",
+            translated_from="A <b>short</b> field",
+        )
+        url = reverse(
+            "wagtail_localize:source_changes",
+            args=[self.page_translation.id, translation.unit_id],
+        )
+
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 200)
+        html = response.json()["html"]
+        self.assertIn("Char field", html)
+        self.assertIn("English, when it was translated", html)
+        self.assertIn('A <b><span class="deletion">short</span></b> field', html)
+        self.assertIn('A <span class="addition">char</span> field', html)
+
+        # There is nothing to show if it's up to date
+        UnitTranslation.objects.update(translated_from="A char field")
+        self.assertEqual(self.client.get(url, follow=True).status_code, 404)
+
+    def test_cant_see_source_changes_without_page_perms(self):
+        translation = create_translation(
+            translation_of="A char field",
+            context=TranslationContext.objects.get(path="test_charfield"),
+            locale=self.fr_locale,
+            data="Un champ de caractères",
+            translated_from="An earlier field",
+        )
+        self.moderators_group.page_permissions.all().delete()
+
+        response = self.client.get(
+            reverse(
+                "wagtail_localize:source_changes",
+                args=[self.page_translation.id, translation.unit_id],
+            )
+        )
+        assert_permission_denied(self, response)
 
     def test_save_translation_after_the_source_text_changed(self):
         plain = TranslationUnit.objects.get(location="test_charfield")
@@ -2521,6 +2565,7 @@ class TestEditStringTranslationAPIView(EditTranslationTestData, APITestCase):
             {
                 "segment_id": string_segment.id,
                 "needs_review": False,
+                "source_changed": False,
                 "rich_text": None,
                 "data": "Un champ de caractères",
                 "error": None,
@@ -2571,6 +2616,7 @@ class TestEditStringTranslationAPIView(EditTranslationTestData, APITestCase):
             {
                 "segment_id": string_segment.id,
                 "needs_review": False,
+                "source_changed": False,
                 "rich_text": None,
                 "data": "Un champ de caractères <script>Some nasty JS</script>",
                 "error": "<script> tag is not allowed. Strings can only contain standard HTML inline tags (such as <b>, <a>)",
@@ -2622,6 +2668,7 @@ class TestEditStringTranslationAPIView(EditTranslationTestData, APITestCase):
             {
                 "segment_id": string_segment.id,
                 "needs_review": False,
+                "source_changed": False,
                 "rich_text": None,
                 "data": 'Tiens, <a id="a42">un nouveau lien</a>',
                 "error": "Unrecognised id found in an <a> tag: a42",
@@ -2671,6 +2718,7 @@ class TestEditStringTranslationAPIView(EditTranslationTestData, APITestCase):
             {
                 "segment_id": string_segment.id,
                 "needs_review": False,
+                "source_changed": False,
                 "rich_text": None,
                 "data": "Not translated!",
                 "error": None,

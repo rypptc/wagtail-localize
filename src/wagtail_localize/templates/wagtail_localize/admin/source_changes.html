@@ -1,0 +1,39 @@
+{% load i18n %}
+{% trans "Changes in the original text" as title %}
+{% include "wagtailadmin/shared/header.html" with title=title subtitle=label icon="history" merged=1 only %}
+
+<style>
+    .source-changes td.comparison {
+        vertical-align: top;
+    }
+</style>
+
+<div class="nice-padding source-changes">
+    {% if changes %}
+        <table class="listing">
+            <col width="50%" />
+            <col width="50%" />
+            <thead>
+                <tr>
+                    <th>{% blocktrans %}{{ language }}, when it was translated{% endblocktrans %}</th>
+                    <th>{% blocktrans %}{{ language }}, now{% endblocktrans %}</th>
+                </tr>
+            </thead>
+            <tbody lang="{{ language_code }}">
+                {% for change in changes %}
+                    <tr>
+                        <td class="comparison">{{ change.earlier }}</td>
+                        <td class="comparison">
+                            {{ change.current }}
+                            {% if change.same_text %}
+                                <p class="help" lang="{{ LANGUAGE_CODE }}">{% trans "Only the formatting or the links changed." %}</p>
+                            {% endif %}
+                        </td>
+                    </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    {% else %}
+        <p>{% trans "The text is the same. Only its structure or its images changed." %}</p>
+    {% endif %}
+</div>
