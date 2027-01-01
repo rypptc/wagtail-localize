@@ -3,8 +3,6 @@ import json
 import os
 import tempfile
 
-from collections import defaultdict
-
 import polib
 
 from django.conf import settings
@@ -64,7 +62,13 @@ from wagtail_localize.models import (
     TranslationUnit,
     UnitTranslation,
 )
-from wagtail_localize.strings import StringValue, get_lost_formats
+from wagtail_localize.strings import (
+    StringValue,
+    extract_ids,
+    extract_strings,
+    get_lost_formats,
+    restore_strings,
+)
 
 
 if WAGTAIL_VERSION >= (8, 0):
@@ -1438,6 +1442,29 @@ def upload_pofile(request, translation_id):
     return redirect(next_url)
 
 
+def restore_translated_rich_text(template, strings, translations):
+    """
+    Puts a rich text back together from its translated paragraphs. Returns None if a
+    paragraph isn't translated, or if its translation isn't valid or lost a link.
+    """
+    translated_strings = []
+    for string, attrs in strings:
+        translated = translations.get(string)
+        if translated is None or translated.data is None:
+            return None
+
+        try:
+            StringValue.from_translated_html(translated.data)
+        except ValueError:
+            return None
+        if extract_ids(translated.data) != extract_ids(string.data):
+            return None
+
+        translated_strings.append((translated, attrs))
+
+    return restore_strings(template, translated_strings)
+
+
 def apply_machine_translation(translation_id, user, machine_translator):
     translation = get_object_or_404(Translation, id=translation_id)
 
@@ -1450,43 +1477,51 @@ def apply_machine_translation(translation_id, user, machine_translator):
     ):
         raise Http404
 
-    # The plain texts that were never translated. A translation whose source text
-    # changed is left for a person to review
-    units = translation.source.translationunit_set.filter(
-        active=True, rich=False
-    ).exclude(translations__locale=translation.target_locale)
-
-    # Group them by text, to send each text only once
-    units_by_text = defaultdict(list)
-    for unit in units:
-        units_by_text[StringValue(unit.source_text)].append(unit)
-
-    if not units_by_text:
+    # The texts that were never translated. A translation whose source text changed
+    # is left for a person to review
+    units = translation.source.translationunit_set.filter(active=True).exclude(
+        translations__locale=translation.target_locale
+    )
+    if not units:
         return False
 
+    # Machine translators work with short texts, so send rich text by paragraphs
+    paragraphs = {}
+    texts = {}  # Used as an ordered set, to send each text only once
+    for unit in units:
+        if unit.rich:
+            paragraphs[unit] = extract_strings(unit.source_text)
+            texts.update((text, None) for text, attrs in paragraphs[unit][1])
+        else:
+            texts[StringValue(unit.source_text)] = None
+
     translations = machine_translator.translate(
-        translation.source.locale, translation.target_locale, units_by_text.keys()
+        translation.source.locale, translation.target_locale, texts.keys()
     )
 
     with transaction.atomic():
-        for text, text_units in units_by_text.items():
-            translated = translations.get(text)
-            if translated is None or translated.data is None:
+        for unit in units:
+            if unit.rich:
+                data = restore_translated_rich_text(*paragraphs[unit], translations)
+            else:
+                translated = translations.get(StringValue(unit.source_text))
+                data = translated.data if translated else None
+
+            if data is None:
                 # Don't create a translation if the machine can't provide
                 continue
 
-            for unit in text_units:
-                UnitTranslation.objects.get_or_create(
-                    unit=unit,
-                    locale=translation.target_locale,
-                    defaults={
-                        "data": translated.data,
-                        "translated_from": unit.source_text,
-                        "translation_type": UnitTranslation.TRANSLATION_TYPE_MACHINE,
-                        "tool_name": machine_translator.display_name,
-                        "last_translated_by": user,
-                    },
-                )
+            UnitTranslation.objects.get_or_create(
+                unit=unit,
+                locale=translation.target_locale,
+                defaults={
+                    "data": data,
+                    "translated_from": unit.source_text,
+                    "translation_type": UnitTranslation.TRANSLATION_TYPE_MACHINE,
+                    "tool_name": machine_translator.display_name,
+                    "last_translated_by": user,
+                },
+            )
 
     return True
 

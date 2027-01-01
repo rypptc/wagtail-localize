@@ -130,6 +130,13 @@ def patched_translate(source_locale, target_locale, strings):
     return result
 
 
+def translate_without_links(source_locale, target_locale, strings):
+    return {
+        string: StringValue(string.data.replace('<a id="a1">', "").replace("</a>", ""))
+        for string in strings
+    }
+
+
 def patched_translate_html(html):
     if not all(ord(c) < 128 for c in html):
         return None
@@ -3492,8 +3499,18 @@ class TestMachineTranslateView(EditTranslationTestData, TestCase):
         self.assertEqual(translation_1.tool_name, "Dummy translator")
         self.assertEqual(translation_1.last_translated_by, self.user)
 
-        # Rich text isn't machine translated
-        self.assertFalse(UnitTranslation.objects.filter(unit__rich=True).exists())
+        # Rich text is translated by paragraphs and put back together
+        rich_text = UnitTranslation.objects.get(
+            unit__location="test_richtextfield", locale=self.fr_locale
+        )
+        self.assertEqual(
+            rich_text.data,
+            "<h1>heading a is This</h1>"
+            "<p><b>text Bold</b>&lt;foo&gt; paragraph. a is This </p>"
+            '<ul><li>.<a href="http://example.com">link a is This</a></li>'
+            "<li>セキレイ '\"!? characters: Special</li></ul>",
+        )
+        self.assertEqual(rich_text.tool_name, "Dummy translator")
 
     @patch(
         "wagtail_localize.machine_translators.dummy.DummyTranslator.translate",
@@ -3556,6 +3573,21 @@ class TestMachineTranslateView(EditTranslationTestData, TestCase):
         )
         self.assertEqual(translation_1.tool_name, "Dummy translator")
         self.assertEqual(translation_1.last_translated_by, self.user)
+
+    @patch(
+        "wagtail_localize.machine_translators.dummy.DummyTranslator.translate",
+        side_effect=translate_without_links,
+    )
+    def test_machine_translate_rich_text_that_loses_a_link(self, mock_translate):
+        self.client.post(
+            reverse(
+                "wagtail_localize:machine_translate", args=[self.page_translation.id]
+            )
+        )
+
+        # Rich text is left for a person. Plain text is translated
+        self.assertFalse(UnitTranslation.objects.filter(unit__rich=True).exists())
+        self.assertTrue(UnitTranslation.objects.filter(unit__rich=False).exists())
 
     def test_machine_translate_snippet(self):
         response = self.client.post(
@@ -3636,8 +3668,18 @@ class TestMachineTranslateView(EditTranslationTestData, TestCase):
         )
         self.assertEqual(translation_1.tool_name, "")
 
-        # Rich text isn't machine translated
-        self.assertFalse(UnitTranslation.objects.filter(unit__rich=True).exists())
+        # Rich text is translated by paragraphs and put back together
+        rich_text = UnitTranslation.objects.get(
+            unit__location="test_richtextfield", locale=self.fr_locale
+        )
+        self.assertEqual(
+            rich_text.data,
+            "<h1>heading a is This</h1>"
+            "<p><b>text Bold</b>&lt;foo&gt; paragraph. a is This </p>"
+            '<ul><li>.<a href="http://example.com">link a is This</a></li>'
+            "<li>セキレイ '\"!? characters: Special</li></ul>",
+        )
+        self.assertEqual(rich_text.tool_name, "Dummy translator")
 
     def test_machine_translate_snippet_when_already_translated(self):
         create_translation(

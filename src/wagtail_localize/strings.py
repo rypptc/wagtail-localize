@@ -7,7 +7,20 @@ from django.utils.translation import gettext_lazy
 
 
 # List of tags that are allowed in segments
-INLINE_TAGS = ["a", "abbr", "acronym", "b", "code", "em", "i", "strong", "br"]
+INLINE_TAGS = [
+    "a",
+    "abbr",
+    "acronym",
+    "b",
+    "br",
+    "code",
+    "em",
+    "i",
+    "s",
+    "strong",
+    "sub",
+    "sup",
+]
 
 
 def lstrip_keep(text):

@@ -315,6 +315,11 @@ class TextExtractStrings(TestCase):
 
         self.assertEqual(strings, [StringValue.from_source_html("Foo")])
 
+    def test_superscript_stays_in_the_text(self):
+        template, strings = extract_strings("<p>It has 10<sup>7</sup> yeasts</p>")
+
+        self.assertEqual(strings, [(StringValue("It has 10<sup>7</sup> yeasts"), {})])
+
 
 class TestRestoreStrings(TestCase):
     def test_restore_strings(self):
