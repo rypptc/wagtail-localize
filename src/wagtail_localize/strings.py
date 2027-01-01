@@ -1,6 +1,7 @@
 import json
 
 from collections import Counter
+from difflib import SequenceMatcher
 
 from bs4 import BeautifulSoup, NavigableString, Tag
 from django.utils.html import escape
@@ -554,41 +555,92 @@ def is_same_rich_text(html, other_html):
     return rich_text_content(html) == rich_text_content(other_html)
 
 
+def _has_same_paragraphs(template, other_template):
+    # Ignore the line breaks that were left at the end of a paragraph
+    return is_same_rich_text(
+        template.replace("<br/>", ""), other_template.replace("<br/>", "")
+    )
+
+
+def _use_source_links(translated, translated_attrs, attrs):
+    """
+    Gives the links of a translated paragraph the ids that they have in the source, as
+    the ids only count the links in order. Links that aren't in the source are removed.
+    """
+    ids = {}
+    for link_id, link_attrs in attrs.items():
+        ids.setdefault(json.dumps(link_attrs, sort_keys=True), []).append(link_id)
+
+    soup = BeautifulSoup(translated.data, "html.parser")
+    for link in soup.find_all(id=True):
+        link_ids = ids.get(json.dumps(translated_attrs[link["id"]], sort_keys=True))
+        if link_ids:
+            link["id"] = link_ids.pop(0)
+        else:
+            link.unwrap()
+
+    return StringValue(str(soup))
+
+
 def get_translated_strings(html, translated_html):
     """
-    Returns a dict with the translation of each paragraph of a rich text. It's empty
-    if the translation doesn't have the same paragraphs or links.
+    Returns a dict with the translation of each paragraph of a rich text, without the
+    ones that have other links. It's empty if they don't have the same paragraphs.
     """
     template, strings = extract_strings(html)
     translated_template, translated_strings = extract_strings(translated_html)
-
-    # Ignore the line breaks that were left at the end of a paragraph
-    if not is_same_rich_text(
-        template.replace("<br/>", ""), translated_template.replace("<br/>", "")
-    ):
+    if not _has_same_paragraphs(template, translated_template):
         return {}
 
     translations = {}
     for (string, attrs), (translated, translated_attrs) in zip(
         strings, translated_strings, strict=True
     ):
-        # The ids count the links in order, and a translation can reorder them
-        ids = {}
-        for link_id, link_attrs in attrs.items():
-            ids.setdefault(json.dumps(link_attrs, sort_keys=True), []).append(link_id)
-
-        soup = BeautifulSoup(translated.data, "html.parser")
-        for link in soup.find_all(id=True):
-            key = json.dumps(translated_attrs[link["id"]], sort_keys=True)
-            if not ids.get(key):
-                return {}
-            link["id"] = ids[key].pop(0)
-        if any(ids.values()):
-            return {}
-
-        translations.setdefault(string, StringValue(str(soup)))
+        translated = _use_source_links(translated, translated_attrs, attrs)
+        if len(translated_attrs) == len(attrs) == len(extract_ids(translated.data)):
+            translations.setdefault(string, translated)
 
     return translations
+
+
+def get_fuzzy_strings(html, translated_from, translated_html):
+    """
+    Returns a dict with a translation to review for the paragraphs of a rich text that
+    changed after they were translated, or whose translation has other links. Each one
+    is a tuple with the translation and its earlier source text. It's empty if the
+    translation doesn't have the same paragraphs.
+    """
+    strings = extract_strings(html)[1]
+    template, earlier_strings = extract_strings(translated_from)
+    translated_template, translated_strings = extract_strings(translated_html)
+    if not _has_same_paragraphs(template, translated_template):
+        return {}
+
+    translations = get_translated_strings(translated_from, translated_html)
+    fuzzy_strings = {}
+
+    # Pair each paragraph that changed with its earlier text
+    matcher = SequenceMatcher(
+        None,
+        [string.data for string, attrs in earlier_strings],
+        [string.data for string, attrs in strings],
+        autojunk=False,
+    )
+    for tag, start, end, new_start, new_end in matcher.get_opcodes():
+        if tag not in ("equal", "replace"):
+            continue
+
+        for (string, attrs), (earlier, _attrs), (translated, translated_attrs) in zip(
+            strings[new_start:new_end],
+            earlier_strings[start:end],
+            translated_strings[start:end],
+            strict=False,
+        ):
+            if string not in translations:
+                translated = _use_source_links(translated, translated_attrs, attrs)
+                fuzzy_strings.setdefault(string, (translated, earlier))
+
+    return fuzzy_strings
 
 
 def restore_translated_rich_text(template, strings, translations):

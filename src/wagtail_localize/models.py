@@ -63,6 +63,7 @@ from .segments.ingest import ingest_segments
 from .strings import (
     StringValue,
     extract_strings,
+    get_fuzzy_strings,
     get_translated_strings,
     is_same_rich_text,
     restore_translated_rich_text,
@@ -1162,35 +1163,39 @@ class Translation(models.Model):
         messages = []
 
         units = self.source.translationunit_set.filter(active=True)
-        rich_text_translations = {
-            translation.unit_id: translation
-            for translation in UnitTranslation.objects.filter(
-                unit__source=self.source, unit__rich=True, locale=self.target_locale
-            )
-        }
         unit_translations = UnitTranslation.objects.filter(
-            unit__source=self.source, unit__rich=False, locale=self.target_locale
-        )
-        up_to_date = unit_translations.filter(
-            unit__active=True, translated_from=F("unit__source_text")
-        )
-        translations = dict(up_to_date.values_list("unit_id", "data"))
+            unit__source=self.source, locale=self.target_locale
+        ).select_related("unit")
+        translations = {
+            translation.unit_id: translation for translation in unit_translations
+        }
 
         for unit in units.order_by("order"):
-            if unit.rich:
-                # Rich text is exported by paragraphs. If its source text changed, only
-                # the paragraphs that changed are left to translate
-                translation = rich_text_translations.get(unit.id)
-                strings = translation.get_translated_strings() if translation else {}
-                for text in unit.get_po_texts():
-                    translated = strings.get(StringValue(text))
-                    messages.append(
-                        (text, unit.location, translated.data if translated else "")
-                    )
-            else:
-                messages.append(
-                    (unit.source_text, unit.location, translations.get(unit.id))
+            translation = translations.get(unit.id)
+            strings, fuzzy_strings = {}, {}
+            if translation:
+                strings, fuzzy_strings = translation.get_po_strings()
+
+            # Warn that these paragraphs have a translation that isn't in the file
+            comment = ""
+            if translation and not strings and not fuzzy_strings:
+                comment = _(
+                    "This text already has a translation in Wagtail, but it can't be "
+                    "shown here by paragraphs. Check it there first: it will be "
+                    "replaced if you translate all the paragraphs."
                 )
+
+            for text in unit.get_po_texts():
+                string = StringValue(text)
+                fuzzy = string in fuzzy_strings
+                if fuzzy:
+                    translated, earlier = fuzzy_strings[string]
+                else:
+                    translated, earlier = strings.get(string), None
+                messages.append(
+                    (text, unit.location, translated, fuzzy, earlier, comment)
+                )
+                comment = ""  # Only in the first paragraph
 
         # Build a PO file
         po = polib.POFile(wrapwidth=200)
@@ -1201,20 +1206,25 @@ class Translation(models.Model):
             "X-WagtailLocalize-TranslationID": str(self.uuid),
         }
 
-        for text, context, translation in messages:
-            po.append(
-                polib.POEntry(
-                    msgid=text,
-                    msgctxt=context,
-                    msgstr=translation or "",
-                )
+        for text, context, translated, fuzzy, earlier, comment in messages:
+            entry = polib.POEntry(
+                msgid=text,
+                msgctxt=context,
+                msgstr=translated.data if translated else "",
+                comment=comment,
             )
+            if fuzzy:
+                # The translation has to be reviewed
+                entry.flags.append("fuzzy")
+                if earlier and earlier.data != text:
+                    entry.previous_msgid = earlier.data
+            po.append(entry)
 
-        # Add the translations of texts that changed or are no longer in the source,
-        # for future reference
-        for translation in unit_translations.exclude(
-            id__in=up_to_date.values("id")
-        ).select_related("unit"):
+        # Add the translations of texts that are no longer in the source, for future
+        # reference
+        for translation in unit_translations.filter(
+            unit__active=False, unit__rich=False
+        ):
             po.append(
                 polib.POEntry(
                     msgid=translation.translated_from or translation.unit.source_text,
@@ -1303,12 +1313,18 @@ class Translation(models.Model):
             if unit.rich:
                 # Collect its paragraphs, to put them back together at the end
                 strings = rich_texts.setdefault(unit, {})
-                if entry.msgstr:
+                if entry.msgstr and not entry.fuzzy:
                     strings[StringValue(entry.msgid)] = StringValue(entry.msgstr)
                 continue
 
             # Ignore blank strings
             if not entry.msgstr:
+                continue
+
+            # Ignore the translations that are still to be reviewed
+            if entry.fuzzy:
+                if translation is not None:
+                    seen_translation_ids.add(translation.id)
                 continue
 
             if translation is None:
@@ -1333,9 +1349,9 @@ class Translation(models.Model):
                 saved_strings = translation.get_translated_strings()
 
             # Save the translation only if it has changed
+            has_changes = not strings.items() <= saved_strings.items()
             if not strings or (
-                translation.translated_from == unit.source_text
-                and strings.items() <= saved_strings.items()
+                translation.translated_from == unit.source_text and not has_changes
             ):
                 continue
 
@@ -1343,7 +1359,8 @@ class Translation(models.Model):
                 *extract_strings(unit.source_text), {**saved_strings, **strings}
             )
             if data is None:
-                warnings.append(RichTextNotImported(unit))
+                if has_changes:
+                    warnings.append(RichTextNotImported(unit))
                 continue
 
             save_translation(translation, data, unit.source_text)
@@ -2256,6 +2273,24 @@ class UnitTranslation(models.Model):
         Returns a dict with the translation of each paragraph of a rich text.
         """
         return get_translated_strings(self.translated_from or "", self.data)
+
+    def get_po_strings(self):
+        """
+        Returns two dicts for the texts of this translation in a PO file: the ones that
+        are translated, and the ones with a translation to review (fuzzy).
+        """
+        if self.unit.rich:
+            return self.get_translated_strings(), get_fuzzy_strings(
+                self.unit.source_text, self.translated_from or "", self.data
+            )
+
+        string = StringValue(self.unit.source_text)
+        translated = StringValue(self.data)
+        if self.translated_from == self.unit.source_text:
+            return {string: translated}, {}
+
+        earlier = StringValue(self.translated_from) if self.translated_from else None
+        return {}, {string: (translated, earlier)}
 
     def set_field_error(self, error):
         """

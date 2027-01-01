@@ -2971,7 +2971,7 @@ class TestDownloadPOFileView(EditTranslationTestData, TestCase):
             response, 'msgctxt "field"\nmsgid "Test snippet"\nmsgstr "Extrait de test"'
         )
 
-    def test_includes_obsolete_translations(self):
+    def test_marks_translations_to_review_as_fuzzy(self):
         # Made before the field's text changed
         create_translation(
             translation_of="Test snippet",
@@ -2988,11 +2988,10 @@ class TestDownloadPOFileView(EditTranslationTestData, TestCase):
         )
 
         self.assertContains(
-            response, 'msgctxt "field"\nmsgid "Test snippet"\nmsgstr ""'
-        )
-        self.assertContains(
             response,
-            'msgctxt "field"\n#~ msgid "A string that is no longer used on the snippet"\n#~ msgstr "Une chaîne qui n\'est plus utilisée sur l\'extrait"',
+            '#, fuzzy\n#| msgid "A string that is no longer used on the snippet"\n'
+            'msgctxt "field"\nmsgid "Test snippet"\n'
+            "msgstr \"Une chaîne qui n'est plus utilisée sur l'extrait\"",
         )
 
     def test_cant_download_pofile_without_page_perms(self):

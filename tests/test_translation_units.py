@@ -243,10 +243,16 @@ class TestRichTextInPOFiles(TranslationUnitsTestCase):
             if entry.msgctxt == "test_richtextfield"
         }
 
+    def get_fuzzy_texts(self, po):
+        """The texts to review, with their earlier source text."""
+        return {entry.msgid: entry.previous_msgid for entry in po if entry.fuzzy}
+
     def fill(self, po, texts):
         for entry in po:
             if entry.msgid in texts:
                 entry.msgstr = texts[entry.msgid]
+                if entry.fuzzy:
+                    entry.flags.remove("fuzzy")
 
     def test_export_by_paragraphs(self):
         untranslated = {
@@ -337,7 +343,7 @@ class TestRichTextInPOFiles(TranslationUnitsTestCase):
                 self.assertFalse(UnitTranslation.objects.exists())
 
     def test_only_the_changed_paragraphs_are_left_to_translate(self):
-        self.translate()
+        translation = self.translate()
         self.change_source(
             self.SOURCE.replace("3–4", "5–6").replace("<h3>", "<p>Yeasts</p><h3>")
         )
@@ -349,9 +355,18 @@ class TestRichTextInPOFiles(TranslationUnitsTestCase):
                 self.LINKS: self.TRANSLATED_LINKS,
                 "Yeasts": "",
                 "Contrast with Molds": "Contraste avec les moisissures",
-                "Most are 5–6 µm": "",
+                "Most are 5–6 µm": "La plupart font 3–4 µm",
             },
         )
+        self.assertEqual(
+            self.get_fuzzy_texts(po), {"Most are 5–6 µm": "Most are 3–4 µm"}
+        )
+
+        # Nothing is imported while it's marked to be reviewed
+        self.assertEqual(self.translation.import_po(po, delete=True), [])
+        translation.refresh_from_db()
+        self.assertEqual(translation.data, self.TRANSLATION)
+        self.assertFalse(self.is_up_to_date("test_richtextfield"))
 
         self.fill(
             po, {"Yeasts": "Levures", "Most are 5–6 µm": "La plupart font 5–6 µm"}
@@ -362,9 +377,48 @@ class TestRichTextInPOFiles(TranslationUnitsTestCase):
     def test_a_translation_with_other_paragraphs_is_kept(self):
         translation = self.translate("<p>Tout dans un seul paragraphe</p>")
 
+        # The file only warns that there is a translation
         po = self.export()
         self.assertEqual(set(self.get_texts(po).values()), {""})
+        warned = [entry for entry in po if entry.comment]
+        self.assertEqual([entry.msgid for entry in warned], [self.LINKS])
+        self.assertIn("already has a translation in Wagtail", warned[0].comment)
 
         self.assertEqual(self.translation.import_po(po, delete=True), [])
         translation.refresh_from_db()
         self.assertEqual(translation.data, "<p>Tout dans un seul paragraphe</p>")
+
+    def test_a_paragraph_with_another_link_has_to_be_reviewed(self):
+        self.translate(self.TRANSLATION.replace("https://a.org", "https://a.org/fr"))
+
+        po = self.export()
+
+        self.assertEqual(
+            self.get_texts(po)[self.LINKS], 'Lisez <a id="a2">cela</a> et ceci.'
+        )
+        self.assertEqual(self.get_fuzzy_texts(po), {self.LINKS: None})
+
+    def test_plain_text_whose_source_changed_has_to_be_reviewed(self):
+        translation = create_translation(
+            "Tracking Wild Yeast", "test_charfield", self.fr_locale, "Les levures"
+        )
+        self.page.test_charfield = "Tracking Wild Yeast at Home"
+        self.sync()
+
+        po = self.export()
+        entry = po.find("test_charfield", by="msgctxt")
+        self.assertEqual(entry.msgid, "Tracking Wild Yeast at Home")
+        self.assertEqual(entry.msgstr, "Les levures")
+        self.assertEqual(entry.previous_msgid, "Tracking Wild Yeast")
+        self.assertTrue(entry.fuzzy)
+
+        # It's kept while it's marked
+        self.translation.import_po(po, delete=True)
+        self.assertFalse(self.is_up_to_date("test_charfield"))
+        translation.refresh_from_db()
+        self.assertEqual(translation.data, "Les levures")
+
+        # Without the mark, it's reviewed
+        entry.flags.remove("fuzzy")
+        self.translation.import_po(po)
+        self.assertTrue(self.is_up_to_date("test_charfield"))
