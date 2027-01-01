@@ -1,3 +1,5 @@
+import json
+
 from collections import Counter
 
 from bs4 import BeautifulSoup, NavigableString, Tag
@@ -550,6 +552,66 @@ def is_same_rich_text(html, other_html):
     Whether two rich texts have the same content. See ``rich_text_content``.
     """
     return rich_text_content(html) == rich_text_content(other_html)
+
+
+def get_translated_strings(html, translated_html):
+    """
+    Returns a dict with the translation of each paragraph of a rich text. It's empty
+    if the translation doesn't have the same paragraphs or links.
+    """
+    template, strings = extract_strings(html)
+    translated_template, translated_strings = extract_strings(translated_html)
+
+    # Ignore the line breaks that were left at the end of a paragraph
+    if not is_same_rich_text(
+        template.replace("<br/>", ""), translated_template.replace("<br/>", "")
+    ):
+        return {}
+
+    translations = {}
+    for (string, attrs), (translated, translated_attrs) in zip(
+        strings, translated_strings, strict=True
+    ):
+        # The ids count the links in order, and a translation can reorder them
+        ids = {}
+        for link_id, link_attrs in attrs.items():
+            ids.setdefault(json.dumps(link_attrs, sort_keys=True), []).append(link_id)
+
+        soup = BeautifulSoup(translated.data, "html.parser")
+        for link in soup.find_all(id=True):
+            key = json.dumps(translated_attrs[link["id"]], sort_keys=True)
+            if not ids.get(key):
+                return {}
+            link["id"] = ids[key].pop(0)
+        if any(ids.values()):
+            return {}
+
+        translations.setdefault(string, StringValue(str(soup)))
+
+    return translations
+
+
+def restore_translated_rich_text(template, strings, translations):
+    """
+    Puts a rich text back together from its translated paragraphs. Returns None if a
+    paragraph isn't translated, or if its translation isn't valid or lost a link.
+    """
+    translated_strings = []
+    for string, attrs in strings:
+        translated = translations.get(string)
+        if translated is None or translated.data is None:
+            return None
+
+        try:
+            StringValue.from_translated_html(translated.data)
+        except ValueError:
+            return None
+        if extract_ids(translated.data) != extract_ids(string.data):
+            return None
+
+        translated_strings.append((translated, attrs))
+
+    return restore_strings(template, translated_strings)
 
 
 # Names of the rich text formats, for the people who translate

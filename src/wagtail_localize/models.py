@@ -60,7 +60,14 @@ from .segments import (
 )
 from .segments.extract import extract_segments
 from .segments.ingest import ingest_segments
-from .strings import StringValue, is_same_rich_text, validate_translation_links
+from .strings import (
+    StringValue,
+    extract_strings,
+    get_translated_strings,
+    is_same_rich_text,
+    restore_translated_rich_text,
+    validate_translation_links,
+)
 from .tasks import background
 
 
@@ -607,10 +614,9 @@ class TranslationSource(models.Model):
         # Get messages
         messages = []
 
-        for unit in self.translationunit_set.filter(active=True, rich=False).order_by(
-            "order"
-        ):
-            messages.append((unit.source_text, unit.location))
+        for unit in self.translationunit_set.filter(active=True).order_by("order"):
+            for text in unit.get_po_texts():
+                messages.append((text, unit.location))
 
         # Build a PO file
         po = polib.POFile(wrapwidth=200)
@@ -1033,6 +1039,21 @@ class StringNotUsedInContext(POImportWarning):
         return f"<StringNotUsedInContext {self.index} '{self.string}' '{self.context}'>"
 
 
+class RichTextNotImported(POImportWarning):
+    """
+    A paragraph of the rich text isn't translated, has invalid HTML or lost a link.
+    """
+
+    def __init__(self, unit):
+        self.unit = unit
+
+    def __eq__(self, other):
+        return isinstance(other, RichTextNotImported) and self.unit == other.unit
+
+    def __repr__(self):
+        return f"<RichTextNotImported '{self.unit.location}'>"
+
+
 class Translation(models.Model):
     """
     Manages the translation of an object into a locale.
@@ -1140,7 +1161,13 @@ class Translation(models.Model):
         # Get messages
         messages = []
 
-        units = self.source.translationunit_set.filter(active=True, rich=False)
+        units = self.source.translationunit_set.filter(active=True)
+        rich_text_translations = {
+            translation.unit_id: translation
+            for translation in UnitTranslation.objects.filter(
+                unit__source=self.source, unit__rich=True, locale=self.target_locale
+            )
+        }
         unit_translations = UnitTranslation.objects.filter(
             unit__source=self.source, unit__rich=False, locale=self.target_locale
         )
@@ -1150,9 +1177,20 @@ class Translation(models.Model):
         translations = dict(up_to_date.values_list("unit_id", "data"))
 
         for unit in units.order_by("order"):
-            messages.append(
-                (unit.source_text, unit.location, translations.get(unit.id))
-            )
+            if unit.rich:
+                # Rich text is exported by paragraphs. If its source text changed, only
+                # the paragraphs that changed are left to translate
+                translation = rich_text_translations.get(unit.id)
+                strings = translation.get_translated_strings() if translation else {}
+                for text in unit.get_po_texts():
+                    translated = strings.get(StringValue(text))
+                    messages.append(
+                        (text, unit.location, translated.data if translated else "")
+                    )
+            else:
+                messages.append(
+                    (unit.source_text, unit.location, translations.get(unit.id))
+                )
 
         # Build a PO file
         po = polib.POFile(wrapwidth=200)
@@ -1216,15 +1254,29 @@ class Translation(models.Model):
 
         units = {
             unit.location: unit
-            for unit in self.source.translationunit_set.filter(rich=False)
+            for unit in self.source.translationunit_set.filter(
+                Q(rich=False) | Q(active=True)
+            )
         }
-        source_texts = {unit.source_text for unit in units.values()}
+        po_texts = {unit: unit.get_po_texts() for unit in units.values()}
+        source_texts = {text for texts in po_texts.values() for text in texts}
+        rich_texts = {}
         unit_translations = UnitTranslation.objects.filter(
-            unit__source=self.source, unit__rich=False, locale=self.target_locale
+            unit__in=units.values(), locale=self.target_locale
         )
         translations = {
             translation.unit_id: translation for translation in unit_translations
         }
+
+        def save_translation(translation, data, translated_from):
+            translation.data = data
+            translation.translated_from = translated_from
+            translation.translation_type = translation_type
+            translation.tool_name = tool_name
+            translation.last_translated_by = user
+            translation.has_error = False  # reset the error flag.
+            translation.field_error = ""
+            translation.save()
 
         for index, entry in enumerate(po):
             unit = units.get(entry.msgctxt)
@@ -1236,7 +1288,7 @@ class Translation(models.Model):
 
             # The entry is for the current text, or for the earlier text of a
             # translation that is kept for reference
-            is_current = unit.active and entry.msgid == unit.source_text
+            is_current = unit.active and entry.msgid in po_texts[unit]
             if not is_current and (
                 translation is None or entry.msgid != translation.translated_from
             ):
@@ -1246,6 +1298,13 @@ class Translation(models.Model):
                     )
                 else:
                     warnings.append(UnknownString(index, entry.msgid))
+                continue
+
+            if unit.rich:
+                # Collect its paragraphs, to put them back together at the end
+                strings = rich_texts.setdefault(unit, {})
+                if entry.msgstr:
+                    strings[StringValue(entry.msgid)] = StringValue(entry.msgstr)
                 continue
 
             # Ignore blank strings
@@ -1260,15 +1319,34 @@ class Translation(models.Model):
                 translation.data != entry.msgstr
                 or translation.translated_from != entry.msgid
             ):
-                translation.data = entry.msgstr
-                translation.translated_from = entry.msgid
-                translation.translation_type = translation_type
-                translation.tool_name = tool_name
-                translation.last_translated_by = user
-                translation.has_error = False  # reset the error flag.
-                translation.field_error = ""
-                translation.save()
+                save_translation(translation, entry.msgstr, entry.msgid)
 
+            seen_translation_ids.add(translation.id)
+
+        for unit, strings in rich_texts.items():
+            translation = translations.get(unit.id)
+            saved_strings = {}
+            if translation is None:
+                translation = UnitTranslation(unit=unit, locale=self.target_locale)
+            else:
+                seen_translation_ids.add(translation.id)
+                saved_strings = translation.get_translated_strings()
+
+            # Save the translation only if it has changed
+            if not strings or (
+                translation.translated_from == unit.source_text
+                and strings.items() <= saved_strings.items()
+            ):
+                continue
+
+            data = restore_translated_rich_text(
+                *extract_strings(unit.source_text), {**saved_strings, **strings}
+            )
+            if data is None:
+                warnings.append(RichTextNotImported(unit))
+                continue
+
+            save_translation(translation, data, unit.source_text)
             seen_translation_ids.add(translation.id)
 
         # Delete any translations that weren't mentioned
@@ -2056,6 +2134,17 @@ class TranslationUnit(BaseSegment):
     def __str__(self):
         return f"TranslationUnit: {self.source_id}, {self.location}"
 
+    def get_po_texts(self):
+        """
+        Returns the texts of this unit in a PO file: one, or one per paragraph if it's
+        a rich text. PO files can't repeat a text in the same place.
+        """
+        if not self.rich:
+            return [self.source_text]
+
+        template, strings = extract_strings(self.source_text)
+        return list(dict.fromkeys(string.data for string, attrs in strings))
+
     @classmethod
     def get_location_id(cls, location):
         """
@@ -2161,6 +2250,12 @@ class UnitTranslation(models.Model):
             except ValueError:
                 self.has_error = True
                 self.save(update_fields=["has_error"])
+
+    def get_translated_strings(self):
+        """
+        Returns a dict with the translation of each paragraph of a rich text.
+        """
+        return get_translated_strings(self.translated_from or "", self.data)
 
     def set_field_error(self, error):
         """

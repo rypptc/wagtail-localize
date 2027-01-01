@@ -3,6 +3,8 @@ import uuid
 
 from unittest.mock import patch
 
+import polib
+
 from django.test import TestCase
 from wagtail import VERSION as WAGTAIL_VERSION
 from wagtail.models import Locale
@@ -10,6 +12,7 @@ from wagtail.models import Locale
 from tests.testapp.models import CustomStructBlock
 from tests.utils import create_translation, make_test_page
 from wagtail_localize.models import (
+    RichTextNotImported,
     Translation,
     TranslationSource,
     TranslationUnit,
@@ -37,7 +40,7 @@ def get_repeated_segments(self, value):
     ]
 
 
-class TestTranslationUnits(TestCase):
+class TranslationUnitsTestCase(TestCase):
     def setUp(self):
         self.fr_locale = Locale.objects.create(language_code="fr")
         self.page = make_test_page(
@@ -64,6 +67,8 @@ class TestTranslationUnits(TestCase):
         unit = units.annotate_translation(self.fr_locale).get()
         return unit.translation is not None
 
+
+class TestTranslationUnits(TranslationUnitsTestCase):
     def test_rich_text_is_one_unit(self):
         unit = self.source.translationunit_set.get(rich=True)
 
@@ -200,3 +205,166 @@ class TestTranslationUnits(TestCase):
             ids = list(units.values_list("pk", flat=True))
             self.sync()
             self.assertEqual(list(units.values_list("pk", flat=True)), ids)
+
+
+class TestRichTextInPOFiles(TranslationUnitsTestCase):
+    SOURCE = (
+        '<p>Read <a href="https://a.org">this</a> and <a href="https://b.org">that</a>.</p>'
+        "<h3>Contrast with Molds</h3><p>Most are 3–4 µm<br/></p>"
+    )
+    TRANSLATION = (
+        '<p>Lisez <a href="https://b.org">cela</a> et <a href="https://a.org">ceci</a>.</p>'
+        "<h3>Contraste avec les moisissures</h3><p>La plupart font 3–4 µm</p>"
+    )
+    LINKS = 'Read <a id="a1">this</a> and <a id="a2">that</a>.'
+    TRANSLATED_LINKS = 'Lisez <a id="a2">cela</a> et <a id="a1">ceci</a>.'
+
+    def setUp(self):
+        super().setUp()
+        self.change_source(self.SOURCE)
+
+    def change_source(self, html):
+        self.page.test_richtextfield = html
+        self.sync()
+
+    def translate(self, data=TRANSLATION):
+        return create_translation(
+            self.page.test_richtextfield, "test_richtextfield", self.fr_locale, data
+        )
+
+    def export(self):
+        """Exports a PO file and reads it back, like a translator would."""
+        return polib.pofile(str(self.translation.export_po()))
+
+    def get_texts(self, po):
+        return {
+            entry.msgid: entry.msgstr
+            for entry in po
+            if entry.msgctxt == "test_richtextfield"
+        }
+
+    def fill(self, po, texts):
+        for entry in po:
+            if entry.msgid in texts:
+                entry.msgstr = texts[entry.msgid]
+
+    def test_export_by_paragraphs(self):
+        untranslated = {
+            self.LINKS: "",
+            "Contrast with Molds": "",
+            "Most are 3–4 µm": "",
+        }
+        self.assertEqual(self.get_texts(self.source.export_po()), untranslated)
+        self.assertEqual(self.get_texts(self.export()), untranslated)
+
+        # Each link keeps the id that it has in the source, whatever its order
+        self.translate()
+        self.assertEqual(
+            self.get_texts(self.export()),
+            {
+                self.LINKS: self.TRANSLATED_LINKS,
+                "Contrast with Molds": "Contraste avec les moisissures",
+                "Most are 3–4 µm": "La plupart font 3–4 µm",
+            },
+        )
+
+    def test_import_puts_the_paragraphs_together(self):
+        po = self.export()
+        self.fill(
+            po,
+            {
+                self.LINKS: self.TRANSLATED_LINKS,
+                "Contrast with Molds": "Contraste avec les moisissures",
+                "Most are 3–4 µm": "La plupart font 3–4 µm",
+            },
+        )
+
+        self.assertEqual(self.translation.import_po(po), [])
+
+        translation = UnitTranslation.objects.get()
+        self.assertEqual(
+            translation.data, self.TRANSLATION.replace("3–4 µm</p>", "3–4 µm<br/></p>")
+        )
+        self.assertTrue(self.is_up_to_date("test_richtextfield"))
+
+    def test_import_of_an_unchanged_file_changes_nothing(self):
+        translation = self.translate()
+
+        self.assertEqual(self.translation.import_po(self.export()), [])
+
+        updated_at = translation.updated_at
+        translation.refresh_from_db()
+        self.assertEqual(translation.updated_at, updated_at)
+        self.assertEqual(translation.data, self.TRANSLATION)
+
+    def test_import_changes_one_paragraph(self):
+        self.translate()
+        po = polib.POFile()
+        po.append(
+            polib.POEntry(
+                msgctxt="test_richtextfield",
+                msgid="Contrast with Molds",
+                msgstr="Différences avec les moisissures",
+            )
+        )
+
+        self.assertEqual(self.translation.import_po(po), [])
+
+        data = UnitTranslation.objects.get().data
+        self.assertIn("<h3>Différences avec les moisissures</h3>", data)
+        self.assertIn("La plupart font 3–4 µm", data)
+
+    def test_rich_text_is_not_imported_if_a_paragraph_is_wrong(self):
+        valid = {
+            self.LINKS: self.TRANSLATED_LINKS,
+            "Contrast with Molds": "Contraste avec les moisissures",
+            "Most are 3–4 µm": "La plupart font 3–4 µm",
+        }
+        for wrong in [
+            {"Contrast with Molds": ""},
+            {self.LINKS: 'Lisez <a id="a1">ceci</a>.'},
+            {"Contrast with Molds": "<script>alert(1)</script>"},
+            {"Contrast with Molds": '<b onclick="alert(1)">Contraste</b>'},
+        ]:
+            with self.subTest(wrong=wrong):
+                po = self.export()
+                self.fill(po, {**valid, **wrong})
+
+                self.assertEqual(
+                    self.translation.import_po(po),
+                    [RichTextNotImported(self.get_unit("test_richtextfield"))],
+                )
+                self.assertFalse(UnitTranslation.objects.exists())
+
+    def test_only_the_changed_paragraphs_are_left_to_translate(self):
+        self.translate()
+        self.change_source(
+            self.SOURCE.replace("3–4", "5–6").replace("<h3>", "<p>Yeasts</p><h3>")
+        )
+
+        po = self.export()
+        self.assertEqual(
+            self.get_texts(po),
+            {
+                self.LINKS: self.TRANSLATED_LINKS,
+                "Yeasts": "",
+                "Contrast with Molds": "Contraste avec les moisissures",
+                "Most are 5–6 µm": "",
+            },
+        )
+
+        self.fill(
+            po, {"Yeasts": "Levures", "Most are 5–6 µm": "La plupart font 5–6 µm"}
+        )
+        self.assertEqual(self.translation.import_po(po), [])
+        self.assertTrue(self.is_up_to_date("test_richtextfield"))
+
+    def test_a_translation_with_other_paragraphs_is_kept(self):
+        translation = self.translate("<p>Tout dans un seul paragraphe</p>")
+
+        po = self.export()
+        self.assertEqual(set(self.get_texts(po).values()), {""})
+
+        self.assertEqual(self.translation.import_po(po, delete=True), [])
+        translation.refresh_from_db()
+        self.assertEqual(translation.data, "<p>Tout dans un seul paragraphe</p>")

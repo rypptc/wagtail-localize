@@ -57,6 +57,7 @@ from wagtail_localize.compat import DATE_FORMAT
 from wagtail_localize.machine_translators import get_machine_translator
 from wagtail_localize.models import (
     OverridableSegment,
+    RichTextNotImported,
     SegmentOverride,
     Translation,
     TranslationSource,
@@ -65,10 +66,9 @@ from wagtail_localize.models import (
 )
 from wagtail_localize.strings import (
     StringValue,
-    extract_ids,
     extract_strings,
     get_lost_formats,
-    restore_strings,
+    restore_translated_rich_text,
 )
 
 
@@ -490,6 +490,25 @@ def get_segment_location_info(
             "subField": None,
             "widget": widget_from_field(field) if widget else None,
         }
+
+
+def get_unit_label(source_instance, unit):
+    """
+    Returns the name that the translation editor shows for a unit.
+    """
+    try:
+        location = get_segment_location_info(
+            source_instance,
+            TabHelper(source_instance),
+            unit.context.path,
+            unit.context.get_field_path(source_instance),
+        )
+    except FieldHasNoEditPanelError:
+        return unit.location
+
+    if location["subField"]:
+        return f"{location['field']} ({location['subField']})"
+    return location["field"]
 
 
 def get_rich_text_widget(source_instance, unit):
@@ -1427,8 +1446,23 @@ def upload_pofile(request, translation_id):
             do_import = False
 
     if do_import:
-        translation.import_po(po, user=request.user, tool_name="PO File")
+        warnings = translation.import_po(po, user=request.user, tool_name="PO File")
         messages.success(request, _("Successfully imported translations from PO File."))
+
+        source_instance = translation.source.get_source_instance()
+        not_imported = [
+            get_unit_label(source_instance, warning.unit)
+            for warning in warnings
+            if isinstance(warning, RichTextNotImported)
+        ]
+        if not_imported:
+            messages.warning(
+                request,
+                _(
+                    "Some texts were not imported, because a paragraph isn't "
+                    "translated, has invalid HTML or lost a link: {}"
+                ).format(", ".join(not_imported)),
+            )
 
     # Delete the created tempfile
     with contextlib.suppress(OSError):
@@ -1441,29 +1475,6 @@ def upload_pofile(request, translation_id):
         next_url = reverse("wagtailadmin_home")
 
     return redirect(next_url)
-
-
-def restore_translated_rich_text(template, strings, translations):
-    """
-    Puts a rich text back together from its translated paragraphs. Returns None if a
-    paragraph isn't translated, or if its translation isn't valid or lost a link.
-    """
-    translated_strings = []
-    for string, attrs in strings:
-        translated = translations.get(string)
-        if translated is None or translated.data is None:
-            return None
-
-        try:
-            StringValue.from_translated_html(translated.data)
-        except ValueError:
-            return None
-        if extract_ids(translated.data) != extract_ids(string.data):
-            return None
-
-        translated_strings.append((translated, attrs))
-
-    return restore_strings(template, translated_strings)
 
 
 def apply_machine_translation(

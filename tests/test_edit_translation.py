@@ -2930,8 +2930,8 @@ class TestDownloadPOFileView(EditTranslationTestData, TestCase):
             response,
             'msgctxt "test_urlfield"\nmsgid "https://www.example.com"\nmsgstr ""',
         )
-        # Rich text isn't exported to PO files
-        self.assertNotContains(response, 'msgctxt "test_richtextfield"')
+        # Rich text is exported by paragraphs
+        self.assertContains(response, 'msgctxt "test_richtextfield"', count=4)
         self.assertContains(
             response,
             f'msgctxt "test_streamfield.{STREAM_TEXT_BLOCK_ID}"\nmsgid "This is a text block"\nmsgstr ""',
@@ -3077,8 +3077,16 @@ class TestUploadPOFileView(EditTranslationTestData, TestCase):
         self.assertEqual(translation_1.tool_name, "PO File")
         self.assertEqual(translation_1.last_translated_by, self.user)
 
-        # Rich text isn't imported from PO files
+        # The rich text is missing some paragraphs, so it isn't imported
         self.assertFalse(UnitTranslation.objects.filter(unit__rich=True).exists())
+        self.assertEqual(
+            [message.level_tag for message in get_messages(response.wsgi_request)],
+            ["success", "warning"],
+        )
+        self.assertIn(
+            "lost a link: Test richtextfield",
+            list(get_messages(response.wsgi_request))[1].message,
+        )
 
     def test_upload_pofile_snippet(self):
         po = polib.POFile(wrapwidth=200)
