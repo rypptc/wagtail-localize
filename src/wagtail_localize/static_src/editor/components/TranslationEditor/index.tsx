@@ -121,6 +121,7 @@ export interface StringTranslationAPI {
     error: string;
     comment: string;
     last_translated_by: User | null;
+    needs_review: boolean;
 }
 
 export interface StringTranslation {
@@ -129,6 +130,7 @@ export interface StringTranslation {
     isErrored: boolean;
     comment: string;
     translatedBy: User | null;
+    needsReview: boolean;
 }
 
 export interface SegmentOverrideAPI {
@@ -201,6 +203,7 @@ const TranslationEditor: FunctionComponent<EditorProps> = (props) => {
                 ? translation.error
                 : translation.comment,
             translatedBy: translation.last_translated_by,
+            needsReview: translation.needs_review,
         });
     });
 

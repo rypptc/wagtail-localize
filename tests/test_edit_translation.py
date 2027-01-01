@@ -1897,6 +1897,50 @@ class TestPublishTranslation(EditTranslationTestData, APITestCase):
         self.assertEqual(log.locale, self.fr_locale)
         self.assertEqual(log.revision, latest_revision)
 
+    def test_publish_page_translation_to_review(self):
+        for unit in self.page_source.translationunit_set.filter(active=True):
+            UnitTranslation.objects.create(
+                unit=unit,
+                locale=self.fr_locale,
+                data=unit.source_text,
+                translated_from=unit.source_text,
+                translation_type=UnitTranslation.TRANSLATION_TYPE_MANUAL,
+            )
+
+        # The source text changed after it was translated
+        self.page_source.translationunit_set.filter(location="test_charfield").update(
+            source_text="A changed char field"
+        )
+
+        url = reverse("wagtailadmin_pages:edit", args=[self.fr_page.id])
+        response = self.client.post(url, {"action": "publish"})
+        self.assertRedirects(response, url)
+
+        messages = list(get_messages(response.wsgi_request))
+        self.assertEqual(
+            [message.level_tag for message in messages], ["success", "warning"]
+        )
+        self.assertIn(
+            "The original text of some translations has changed. Review them below.",
+            messages[1].message,
+        )
+
+        # The page keeps the translation
+        self.fr_page.refresh_from_db()
+        self.assertEqual(self.fr_page.test_charfield, "A char field")
+
+        # The editor shows it, marked to be reviewed
+        response = self.client.get(url)
+        translations = json.loads(response.context["props"])[
+            "initialStringTranslations"
+        ]
+        to_review = [
+            translation["data"]
+            for translation in translations
+            if translation["needs_review"]
+        ]
+        self.assertEqual(to_review, ["A char field"])
+
     def test_publish_page_translation_with_new_field_error(self):
         translation = create_translation(
             translation_of="A char field",
@@ -2323,6 +2367,7 @@ class TestEditStringTranslationAPIView(EditTranslationTestData, APITestCase):
             response.json(),
             {
                 "segment_id": string_segment.id,
+                "needs_review": False,
                 "data": "Un champ de caractères",
                 "error": None,
                 "comment": "Translated manually on 21 August 2020",
@@ -2371,6 +2416,7 @@ class TestEditStringTranslationAPIView(EditTranslationTestData, APITestCase):
             response.json(),
             {
                 "segment_id": string_segment.id,
+                "needs_review": False,
                 "data": "Un champ de caractères",
                 "error": None,
                 "comment": "Translated manually on 21 August 2020",
@@ -2419,6 +2465,7 @@ class TestEditStringTranslationAPIView(EditTranslationTestData, APITestCase):
             response.json(),
             {
                 "segment_id": string_segment.id,
+                "needs_review": False,
                 "data": "Un champ de caractères <script>Some nasty JS</script>",
                 "error": "<script> tag is not allowed. Strings can only contain standard HTML inline tags (such as <b>, <a>)",
                 "comment": "Translated manually on 21 August 2020",
@@ -2468,6 +2515,7 @@ class TestEditStringTranslationAPIView(EditTranslationTestData, APITestCase):
             response.json(),
             {
                 "segment_id": string_segment.id,
+                "needs_review": False,
                 "data": 'Tiens, <a id="a42">un nouveau lien</a>',
                 "error": "Unrecognised id found in an <a> tag: a42",
                 "comment": "Translated manually on 21 August 2020",
@@ -2515,6 +2563,7 @@ class TestEditStringTranslationAPIView(EditTranslationTestData, APITestCase):
             response.json(),
             {
                 "segment_id": string_segment.id,
+                "needs_review": False,
                 "data": "Not translated!",
                 "error": None,
                 "comment": "Machine translated on 21 August 2020",

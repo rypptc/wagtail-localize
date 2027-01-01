@@ -90,6 +90,10 @@ class UnitTranslationSerializer(serializers.ModelSerializer):
     error = serializers.ReadOnlyField(source="get_error")
     comment = serializers.ReadOnlyField(source="get_comment")
     last_translated_by = UserSerializer()
+    needs_review = serializers.SerializerMethodField()
+
+    def get_needs_review(self, translation):
+        return translation.translated_from != translation.unit.source_text
 
     class Meta:
         model = UnitTranslation
@@ -99,6 +103,7 @@ class UnitTranslationSerializer(serializers.ModelSerializer):
             "error",
             "comment",
             "last_translated_by",
+            "needs_review",
         ]
 
 
@@ -570,15 +575,14 @@ def edit_translation(request, translation: Translation, instance):
                 # Refresh instance to title in success message is up to date
                 instance.refresh_from_db()
 
-                units = translation.source.translationunit_set.filter(active=True)
+                units = (
+                    translation.source.translationunit_set.filter(active=True)
+                    .annotate_translation(translation.target_locale)
+                    .annotate_saved_translation(translation.target_locale)
+                )
 
-                # Using annotate_translation as this ignores errors by default (so both errors and missing segments treated the same)
-                if (
-                    units.annotate_translation(translation.target_locale)
-                    .filter(translation__isnull=True)
-                    .exists()
-                ):
-                    # One or more units have an error or no up to date translation
+                if units.filter(saved_translation__isnull=True).exists():
+                    # One or more units have an error or no translation
                     messages.warning(
                         request,
                         _(
@@ -598,14 +602,23 @@ def edit_translation(request, translation: Translation, instance):
                         ),
                     )
 
+                if units.filter(
+                    translation__isnull=True, saved_translation__isnull=False
+                ).exists():
+                    messages.warning(
+                        request,
+                        _(
+                            "The original text of some translations has changed. Review them below."
+                        ),
+                    )
+
         return redirect(request.path)
 
     units = translation.source.translationunit_set.filter(active=True).order_by("order")
     unit_translations = UnitTranslation.objects.filter(
         unit__in=units,
         locale=translation.target_locale,
-        translated_from=models.F("unit__source_text"),
-    )
+    ).select_related("unit")
 
     overridable_segments = translation.source.overridablesegment_set.all().order_by(
         "order"

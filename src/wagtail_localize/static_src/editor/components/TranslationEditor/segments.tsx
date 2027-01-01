@@ -468,14 +468,22 @@ const EditorStringSegment: FunctionComponent<EditorStringSegmentProps> = ({
         };
 
         if (translation && translation.comment) {
+            let message = translation.comment;
+            let icon = <Icon name="check" className="icon--green" />;
+
+            if (translation.isErrored) {
+                icon = <Icon name="warning" className="icon--red" />;
+            } else if (translation.needsReview) {
+                message = gettext(
+                    'The original text has changed. Review the translation and save it.'
+                );
+                icon = <Icon name="warning" />;
+            }
+
             comment = (
                 <>
-                    {translation.comment}
-                    {translation.isErrored ? (
-                        <Icon name="warning" className="icon--red" />
-                    ) : (
-                        <Icon name="check" className="icon--green" />
-                    )}
+                    {message}
+                    {icon}
                 </>
             );
 
@@ -509,7 +517,7 @@ const EditorStringSegment: FunctionComponent<EditorStringSegmentProps> = ({
     }
 
     let className = 'complete';
-    if (!translation) {
+    if (!translation || (translation.needsReview && !translation.isErrored)) {
         className = 'incomplete';
     } else if (translation.isErrored) {
         className = 'errored';
